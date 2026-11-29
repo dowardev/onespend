@@ -38,6 +38,14 @@ case "${SSH_STUB_MODE:-ok}" in
     fi
     exit 0
     ;;
+  timeout-then-denied)
+    if [ "$count" -lt 2 ]; then
+      echo "ssh: connect to host host port 65002: Connection timed out" >&2
+      exit 255
+    fi
+    echo "user@host: Permission denied (publickey)." >&2
+    exit 255
+    ;;
 esac
 exit 0
 STUB
@@ -105,6 +113,36 @@ run_case "unreachable" 1 "did not answer after 3 attempts" timeout
 
 # The server answers on the second attempt: the retry recovers the release.
 run_case "recovers" 0 "SSH preflight OK" timeout-then-ok
+
+# A timeout followed by a rejected key: the retry happens and the second
+# attempt reports the cause that needs a fix.
+run_case "timeout-then-denied" 1 "the deploy key is not authorized" timeout-then-denied
+
+# A port that is not a number is refused before any connection is attempted.
+port_case() {
+  local name="$1" port="$2" expected_message="$3"
+  local home="$work_dir/home-$name"
+  rm -rf "$home"
+  mkdir -p "$home"
+  local output
+  output=$(HOME="$home" \
+    SSH_STUB_MODE=ok \
+    SSH_HOST=host SSH_PORT="$port" SSH_USER=user \
+    DEPLOY_KEY="$valid_key" \
+    DEPLOY_KNOWN_HOSTS="host ssh-ed25519 AAAA" \
+    bash "$script" 2>&1)
+  local code=$?
+  if [ "$code" != "1" ] || ! printf '%s' "$output" | grep -qF "$expected_message"; then
+    echo "FAIL $name: exit $code, output: $output"
+    failed=$((failed + 1))
+    return
+  fi
+  echo "ok   $name"
+  passed=$((passed + 1))
+}
+
+port_case "bad-port" "abc" "SSH_PORT must be a number"
+port_case "port-out-of-range" "70000" "SSH_PORT must be a number"
 
 # The happy path.
 run_case "ok" 0 "SSH preflight OK" ok

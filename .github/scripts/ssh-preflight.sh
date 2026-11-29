@@ -28,6 +28,11 @@ if [ -z "${SSH_HOST:-}" ] || [ -z "${SSH_PORT:-}" ] || [ -z "${SSH_USER:-}" ]; t
   exit 1
 fi
 
+if ! printf '%s' "$SSH_PORT" | grep -Eq '^[0-9]+$' || [ "$SSH_PORT" -lt 1 ] || [ "$SSH_PORT" -gt 65535 ]; then
+  echo "::error::SSH_PORT must be a number between 1 and 65535, got '$SSH_PORT'" >&2
+  exit 1
+fi
+
 mkdir -p "$HOME/.ssh" && chmod 700 "$HOME/.ssh"
 
 if [ -n "${DEPLOY_KEY:-}" ]; then
@@ -40,10 +45,15 @@ if [ -n "${DEPLOY_KEY:-}" ]; then
 elif [ ! -f "$HOME/.ssh/id_rsa" ]; then
   echo "::error::the deploy key secret is empty" >&2
   exit 1
+elif ! ssh-keygen -y -f "$HOME/.ssh/id_rsa" > /dev/null 2>&1; then
+  echo "::error::the deploy key at $HOME/.ssh/id_rsa is not a valid private key" >&2
+  exit 1
 fi
 
 if [ -n "${DEPLOY_KNOWN_HOSTS:-}" ]; then
   printf '%s\n' "$DEPLOY_KNOWN_HOSTS" >> "$HOME/.ssh/known_hosts"
+elif [ ! -s "$HOME/.ssh/known_hosts" ]; then
+  echo "::warning::there is no known_hosts entry for $SSH_HOST: the host key will be trusted on first use" >&2
 fi
 printf 'Host *\n  HostKeyAlgorithms +ssh-rsa\n  PubkeyAcceptedAlgorithms +ssh-rsa\n' > "$HOME/.ssh/config"
 
