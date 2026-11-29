@@ -397,6 +397,8 @@ jobs:
     needs: [release_gate]
     if: always() && (needs.release_gate.outputs.release == 'true' || github.event_name == 'workflow_dispatch')
     steps:
+      - uses: actions/checkout@v4
+
       - name: Check deploy key against the server
         env:
           DEPLOY_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
@@ -404,26 +406,20 @@ jobs:
           SSH_HOST: ${{ vars.SSH_HOST }}
           SSH_PORT: ${{ vars.SSH_PORT }}
           SSH_USER: ${{ vars.SSH_USER }}
-        run: |
-          mkdir -p ~/.ssh && chmod 700 ~/.ssh
-          if [ -z "$DEPLOY_KEY" ]; then
-            echo "::error::the deploy key secret is empty" >&2
-            exit 1
-          fi
-          printf '%s\n' "$DEPLOY_KEY" > ~/.ssh/id_rsa
-          chmod 600 ~/.ssh/id_rsa
-          if ! ssh-keygen -y -f ~/.ssh/id_rsa > /dev/null 2>&1; then
-            echo "::error::the deploy key secret does not hold a valid private key" >&2
-            exit 1
-          fi
-          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" >> ~/.ssh/known_hosts
-          printf 'Host *\n  HostKeyAlgorithms +ssh-rsa\n  PubkeyAcceptedAlgorithms +ssh-rsa\n' > ~/.ssh/config
-          if ! ssh -p "$SSH_PORT" -o BatchMode=yes -o ConnectTimeout=15 \
-               -o StrictHostKeyChecking=accept-new "$SSH_USER@$SSH_HOST" 'true'; then
-            echo "::error::SSH preflight failed: the deploy key is not authorized on $SSH_USER@$SSH_HOST:$SSH_PORT. Add its public key in the hosting panel (SSH Keys) before releasing." >&2
-            exit 1
-          fi
-          echo "SSH preflight OK"
+        run: bash .github/scripts/ssh-preflight.sh
+
+  # El codigo de los workflows tiene su propio test: el preflight SSH corre
+  # contra un ssh stub que reproduce cada falla posible del servidor, asi que
+  # un cambio en el diagnostico o en los reintentos no llega al release.
+  workflow_scripts:
+    name: workflow_scripts
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Test the deploy preflight script
+        run: bash .github/scripts/ssh-preflight.test.sh
 
   backend_deploy:
     name: backend_deploy
@@ -459,14 +455,12 @@ jobs:
 
       - name: Verify the deploy key is authorized on the server
         env:
+          DEPLOY_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
           SSH_HOST: ${{ vars.SSH_HOST }}
           SSH_PORT: ${{ vars.SSH_PORT }}
           SSH_USER: ${{ vars.SSH_USER }}
-        run: |
-          if ! ssh -p "$SSH_PORT" -o BatchMode=yes -o ConnectTimeout=15 "$SSH_USER@$SSH_HOST" 'true'; then
-            echo "::error::SSH preflight failed: the deploy key is not authorized on $SSH_USER@$SSH_HOST:$SSH_PORT. Add its public key in the hosting panel (SSH Keys) before releasing." >&2
-            exit 1
-          fi
+        run: bash .github/scripts/ssh-preflight.sh
 
       - name: Deploy backend
         env:
@@ -535,14 +529,12 @@ jobs:
 
       - name: Verify the deploy key is authorized on the server
         env:
+          DEPLOY_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
           SSH_HOST: ${{ vars.SSH_HOST }}
           SSH_PORT: ${{ vars.SSH_PORT }}
           SSH_USER: ${{ vars.SSH_USER }}
-        run: |
-          if ! ssh -p "$SSH_PORT" -o BatchMode=yes -o ConnectTimeout=15 "$SSH_USER@$SSH_HOST" 'true'; then
-            echo "::error::SSH preflight failed: the deploy key is not authorized on $SSH_USER@$SSH_HOST:$SSH_PORT. Add its public key in the hosting panel (SSH Keys) before releasing." >&2
-            exit 1
-          fi
+        run: bash .github/scripts/ssh-preflight.sh
 
       - name: Deploy frontend
         env:
@@ -586,14 +578,12 @@ jobs:
 
       - name: Verify the deploy key is authorized on the server
         env:
+          DEPLOY_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
           SSH_HOST: ${{ vars.SSH_HOST }}
           SSH_PORT: ${{ vars.SSH_PORT }}
           SSH_USER: ${{ vars.SSH_USER }}
-        run: |
-          if ! ssh -p "$SSH_PORT" -o BatchMode=yes -o ConnectTimeout=15 "$SSH_USER@$SSH_HOST" 'true'; then
-            echo "::error::SSH preflight failed: the deploy key is not authorized on $SSH_USER@$SSH_HOST:$SSH_PORT. Add its public key in the hosting panel (SSH Keys) before releasing." >&2
-            exit 1
-          fi
+        run: bash .github/scripts/ssh-preflight.sh
 
       - name: Roll back backend
         env:
@@ -677,14 +667,12 @@ jobs:
 
       - name: Verify the deploy key is authorized on the server
         env:
+          DEPLOY_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
           SSH_HOST: ${{ vars.SSH_HOST }}
           SSH_PORT: ${{ vars.SSH_PORT }}
           SSH_USER: ${{ vars.SSH_USER }}
-        run: |
-          if ! ssh -p "$SSH_PORT" -o BatchMode=yes -o ConnectTimeout=15 "$SSH_USER@$SSH_HOST" 'true'; then
-            echo "::error::SSH preflight failed: the deploy key is not authorized on $SSH_USER@$SSH_HOST:$SSH_PORT. Add its public key in the hosting panel (SSH Keys) before releasing." >&2
-            exit 1
-          fi
+        run: bash .github/scripts/ssh-preflight.sh
 
       - name: Roll back frontend
         env:

@@ -396,6 +396,22 @@ To authorize it, add the **public** key of `SSH_PRIVATE_KEY` to the hosting
 panel (SSH keys of the deploy user) and make sure `SSH_KNOWN_HOSTS` holds the
 matching host key entry.
 
+The check lives in `.github/scripts/ssh-preflight.sh` and it tells apart the
+three ways it can fail, because each one needs a different fix:
+
+| Message | What it means | What to do |
+| --- | --- | --- |
+| `the deploy key secret is empty` | `SSH_PRIVATE_KEY` is not set | Set the secret |
+| `the deploy key secret does not hold a valid private key` | The secret is not a valid private key | Replace the secret with the real key |
+| `the deploy key is not authorized on ...` | The server rejected the key (`Permission denied (publickey)`) | Add the public key in the hosting panel (SSH Keys) |
+| `the host key of ... does not match the known_hosts entry` | The server host key changed | Update `SSH_KNOWN_HOSTS` |
+| `the deploy host ... did not answer after 3 attempts` | The server did not answer (network or host down) | Retry the release; the check already retries three times on its own |
+
+The script is covered by `.github/scripts/ssh-preflight.test.sh`, which runs on
+every workflow run, pull requests and releases, in the `workflow_scripts` job: it replaces `ssh` with a stub
+that reproduces each failure and asserts the message, the retry count and the
+exit code.
+
 ---
 
 ## 10. Domain Summary
