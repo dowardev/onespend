@@ -408,7 +408,7 @@ three ways it can fail, because each one needs a different fix:
 | `the deploy host ... did not answer after 3 attempts` | The server did not answer (network or host down) | Retry the release; the check already retries three times on its own |
 
 The script is covered by `.github/scripts/ssh-preflight.test.sh`, which runs on
-every pull request in the `workflow_scripts` job: it replaces `ssh` with a stub
+every workflow run, pull requests and releases, in the `workflow_scripts` job: it replaces `ssh` with a stub
 that reproduces each failure and asserts the message, the retry count and the
 exit code.
 
