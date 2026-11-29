@@ -51,9 +51,17 @@ elif ! ssh-keygen -y -f "$HOME/.ssh/id_rsa" > /dev/null 2>&1; then
 fi
 
 if [ -n "${DEPLOY_KNOWN_HOSTS:-}" ]; then
-  printf '%s\n' "$DEPLOY_KNOWN_HOSTS" >> "$HOME/.ssh/known_hosts"
+  printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
+  chmod 600 "$HOME/.ssh/known_hosts"
 elif [ ! -s "$HOME/.ssh/known_hosts" ]; then
-  echo "::warning::there is no known_hosts entry for $SSH_HOST: the host key will be trusted on first use" >&2
+  echo "::error::there is no known_hosts entry for $SSH_HOST:$SSH_PORT: set the SSH_KNOWN_HOSTS secret with the host key" >&2
+  exit 1
+fi
+
+if ! ssh-keygen -F "[$SSH_HOST]:$SSH_PORT" -f "$HOME/.ssh/known_hosts" > /dev/null 2>&1 \
+  && ! ssh-keygen -F "$SSH_HOST" -f "$HOME/.ssh/known_hosts" > /dev/null 2>&1; then
+  echo "::error::the known_hosts entry does not contain $SSH_HOST:$SSH_PORT: update the SSH_KNOWN_HOSTS secret with the current host key" >&2
+  exit 1
 fi
 printf 'Host *\n  HostKeyAlgorithms +ssh-rsa\n  PubkeyAcceptedAlgorithms +ssh-rsa\n' > "$HOME/.ssh/config"
 
@@ -68,7 +76,7 @@ while [ "$attempt" -le "$attempts" ]; do
   echo "SSH preflight attempt $attempt/$attempts failed: $output" >&2
 
   case "$(printf '%s' "$output" | tr '[:upper:]' '[:lower:]')" in
-    *"permission denied"* | *"publickey"*)
+    *"permission denied"* | *"publickey"* | *"authentication failed"* | *"access denied"*)
       echo "::error::the deploy key is not authorized on $SSH_USER@$SSH_HOST:$SSH_PORT. Add its public key in the hosting panel (SSH Keys) before releasing." >&2
       exit 1
       ;;

@@ -130,8 +130,8 @@ run_case "timeout-then-denied" 1 "the deploy key is not authorized" timeout-then
 run_case "denied-lowercase" 1 "the deploy key is not authorized" denied-lowercase
 run_case "hostkey-uppercase" 1 "does not match the known_hosts entry" hostkey-uppercase
 
-# Without a known_hosts entry the script warns that the host key is trusted on
-# first use, instead of accepting it silently.
+# Without a known_hosts entry for the host the script refuses to continue:
+# the host key would be trusted on first use.
 known_hosts_case() {
   local name="$1" expected_message="$2"
   local home="$work_dir/home-$name"
@@ -143,9 +143,9 @@ known_hosts_case() {
     SSH_HOST=host SSH_PORT=65002 SSH_USER=user \
     DEPLOY_KEY="$valid_key" \
     bash "$script" 2>&1)
-  if ! printf '%s' "$output" | grep -qF "$expected_message"; then
-    echo "FAIL $name: expected the output to contain '$expected_message'"
-    echo "     output: $output"
+  local code=$?
+  if [ "$code" != "1" ] || ! printf '%s' "$output" | grep -qF "$expected_message"; then
+    echo "FAIL $name: exit $code, output: $output"
     failed=$((failed + 1))
     return
   fi
@@ -153,7 +153,31 @@ known_hosts_case() {
   passed=$((passed + 1))
 }
 
-known_hosts_case "no-known-hosts-warning" "will be trusted on first use"
+known_hosts_case "no-known-hosts" "there is no known_hosts entry"
+
+# A known_hosts file without an entry for the host is refused as well.
+wrong_host_case() {
+  local home="$work_dir/home-wrong-host"
+  rm -rf "$home"
+  mkdir -p "$home"
+  local output
+  output=$(HOME="$home" \
+    SSH_STUB_MODE=ok \
+    SSH_HOST=host SSH_PORT=65002 SSH_USER=user \
+    DEPLOY_KEY="$valid_key" \
+    DEPLOY_KNOWN_HOSTS="otherhost ssh-ed25519 AAAA" \
+    bash "$script" 2>&1)
+  local code=$?
+  if [ "$code" != "1" ] || ! printf '%s' "$output" | grep -qF "does not contain host:65002"; then
+    echo "FAIL wrong-host: exit $code, output: $output"
+    failed=$((failed + 1))
+    return
+  fi
+  echo "ok   wrong-host"
+  passed=$((passed + 1))
+}
+
+wrong_host_case
 
 # With one attempt there is no retry: the failure is reported right away.
 one_attempt_case() {
@@ -211,6 +235,25 @@ else
     passed=$((passed + 1))
   fi
 fi
+
+# The credentials and the target must reach the script with the exact name the
+# script reads, not only appear somewhere in the workflow.
+mapping_case() {
+  local name="$1" expected="$2"
+  if ! grep -qF "$expected" "$workflow_file"; then
+    echo "FAIL $name: the workflow does not map $expected"
+    failed=$((failed + 1))
+    return
+  fi
+  echo "ok   $name"
+  passed=$((passed + 1))
+}
+
+mapping_case "wiring-deploy-key" "DEPLOY_KEY: \${{ secrets.SSH_PRIVATE_KEY }}"
+mapping_case "wiring-known-hosts" "DEPLOY_KNOWN_HOSTS: \${{ secrets.SSH_KNOWN_HOSTS }}"
+mapping_case "wiring-host" "SSH_HOST: \${{ vars.SSH_HOST }}"
+mapping_case "wiring-port" "SSH_PORT: \${{ vars.SSH_PORT }}"
+mapping_case "wiring-user" "SSH_USER: \${{ vars.SSH_USER }}"
 
 # A port that is not a number is refused before any connection is attempted.
 port_case() {
