@@ -46,6 +46,14 @@ case "${SSH_STUB_MODE:-ok}" in
     echo "user@host: Permission denied (publickey)." >&2
     exit 255
     ;;
+  denied-lowercase)
+    echo "user@host: permission denied (publickey)." >&2
+    exit 255
+    ;;
+  hostkey-uppercase)
+    echo "HOST KEY VERIFICATION FAILED." >&2
+    exit 255
+    ;;
 esac
 exit 0
 STUB
@@ -117,6 +125,92 @@ run_case "recovers" 0 "SSH preflight OK" timeout-then-ok
 # A timeout followed by a rejected key: the retry happens and the second
 # attempt reports the cause that needs a fix.
 run_case "timeout-then-denied" 1 "the deploy key is not authorized" timeout-then-denied
+
+# The classification does not depend on the case of the message.
+run_case "denied-lowercase" 1 "the deploy key is not authorized" denied-lowercase
+run_case "hostkey-uppercase" 1 "does not match the known_hosts entry" hostkey-uppercase
+
+# Without a known_hosts entry the script warns that the host key is trusted on
+# first use, instead of accepting it silently.
+known_hosts_case() {
+  local name="$1" expected_message="$2"
+  local home="$work_dir/home-$name"
+  rm -rf "$home"
+  mkdir -p "$home"
+  local output
+  output=$(HOME="$home" \
+    SSH_STUB_MODE=ok \
+    SSH_HOST=host SSH_PORT=65002 SSH_USER=user \
+    DEPLOY_KEY="$valid_key" \
+    bash "$script" 2>&1)
+  if ! printf '%s' "$output" | grep -qF "$expected_message"; then
+    echo "FAIL $name: expected the output to contain '$expected_message'"
+    echo "     output: $output"
+    failed=$((failed + 1))
+    return
+  fi
+  echo "ok   $name"
+  passed=$((passed + 1))
+}
+
+known_hosts_case "no-known-hosts-warning" "will be trusted on first use"
+
+# With one attempt there is no retry: the failure is reported right away.
+one_attempt_case() {
+  local home="$work_dir/home-one-attempt"
+  local count_file="$work_dir/count-one-attempt"
+  rm -rf "$home"
+  mkdir -p "$home"
+  : > "$count_file"
+  local output
+  output=$(HOME="$home" \
+    SSH_STUB_MODE=timeout \
+    SSH_STUB_COUNT_FILE="$count_file" \
+    SSH_PREFLIGHT_ATTEMPTS=1 \
+    SSH_PREFLIGHT_RETRY_WAIT=0 \
+    SSH_HOST=host SSH_PORT=65002 SSH_USER=user \
+    DEPLOY_KEY="$valid_key" \
+    DEPLOY_KNOWN_HOSTS="host ssh-ed25519 AAAA" \
+    bash "$script" 2>&1)
+  local code=$?
+  local attempts=0
+  [ -f "$count_file" ] && attempts="$(cat "$count_file")"
+  if [ "$code" != "1" ] || [ "$attempts" != "1" ]; then
+    echo "FAIL one-attempt: exit $code with $attempts attempts, output: $output"
+    failed=$((failed + 1))
+    return
+  fi
+  echo "ok   one-attempt is not retried"
+  passed=$((passed + 1))
+}
+
+one_attempt_case
+
+# The workflow that calls the script must pass the credentials and the target:
+# a typo in a variable name would only surface at deploy time otherwise.
+workflow_file=""
+for candidate in .github/workflows/*.yml; do
+  if grep -q "ssh-preflight.sh" "$candidate"; then
+    workflow_file="$candidate"
+    break
+  fi
+done
+if [ -z "$workflow_file" ]; then
+  echo "FAIL workflow-wiring: no workflow calls ssh-preflight.sh"
+  failed=$((failed + 1))
+else
+  missing=""
+  for var in DEPLOY_KEY DEPLOY_KNOWN_HOSTS SSH_HOST SSH_PORT SSH_USER; do
+    grep -q "$var" "$workflow_file" || missing="$missing $var"
+  done
+  if [ -n "$missing" ]; then
+    echo "FAIL workflow-wiring: the workflow does not pass:$missing"
+    failed=$((failed + 1))
+  else
+    echo "ok   workflow-wiring"
+    passed=$((passed + 1))
+  fi
+fi
 
 # A port that is not a number is refused before any connection is attempted.
 port_case() {

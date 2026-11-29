@@ -67,12 +67,12 @@ while [ "$attempt" -le "$attempts" ]; do
   fi
   echo "SSH preflight attempt $attempt/$attempts failed: $output" >&2
 
-  case "$output" in
-    *"Permission denied"* | *"publickey"*)
+  case "$(printf '%s' "$output" | tr '[:upper:]' '[:lower:]')" in
+    *"permission denied"* | *"publickey"*)
       echo "::error::the deploy key is not authorized on $SSH_USER@$SSH_HOST:$SSH_PORT. Add its public key in the hosting panel (SSH Keys) before releasing." >&2
       exit 1
       ;;
-    *"Host key verification failed"* | *"REMOTE HOST IDENTIFICATION HAS CHANGED"*)
+    *"host key verification failed"* | *"remote host identification has changed"*)
       echo "::error::the host key of $SSH_HOST:$SSH_PORT does not match the known_hosts entry. Update the SSH_KNOWN_HOSTS secret with the current host key." >&2
       exit 1
       ;;
