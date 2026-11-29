@@ -14,7 +14,9 @@
 #   SSH_PORT              required, the deploy port.
 #   SSH_USER              required, the deploy user.
 #   SSH_PREFLIGHT_ATTEMPTS      optional, how many attempts (default 3).
-#   SSH_PREFLIGHT_RETRY_WAIT    optional, seconds between attempts (default 10).
+#   SSH_PREFLIGHT_RETRY_WAIT    optional, seconds before the first retry
+#                               (default 10). Every further retry waits twice
+#                               as long, so a flaky network gets more room.
 #
 # Exit code 0 when the server accepted the key.
 
@@ -69,7 +71,7 @@ output=""
 attempt=1
 while [ "$attempt" -le "$attempts" ]; do
   if output=$(ssh -p "$SSH_PORT" -o BatchMode=yes -o ConnectTimeout=15 \
-      -o StrictHostKeyChecking=accept-new "$SSH_USER@$SSH_HOST" 'true' 2>&1); then
+      -o StrictHostKeyChecking=yes "$SSH_USER@$SSH_HOST" 'true' 2>&1); then
     echo "SSH preflight OK"
     exit 0
   fi
@@ -90,6 +92,7 @@ while [ "$attempt" -le "$attempts" ]; do
   if [ "$attempt" -le "$attempts" ]; then
     echo "SSH preflight: retrying in ${retry_wait}s" >&2
     sleep "$retry_wait"
+    retry_wait=$((retry_wait * 2))
   fi
 done
 
