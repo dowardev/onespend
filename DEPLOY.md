@@ -15,7 +15,10 @@ This guide covers deploying OneSpend on shared Apache hosting with SSH support.
 
 ## 1. Prerequisites
 
-- PHP 8.2+
+- [mise](https://mise.jdx.dev/) (recommended): the toolchain is pinned per
+  project with `mise install` — PHP 8.4 (`back/mise.toml`), Node 26 and
+  Java 21 (`front/mise.toml`)
+- PHP 8.2+ (8.4 is the pinned version)
 - Composer
 - Node.js 20+
 - pnpm
@@ -151,6 +154,12 @@ cp .env.production.example .env.production
 | `VITE_SSO_FRONTEND_URL` | SSO frontend URL       | `https://sso.yourdomain.com`     |
 | `VITE_SSO_CLIENT_ID`    | Your SSO client ID     | `[your_client_id]`               |
 | `SSO_CLIENT_ID_NATIVE`  | SSO client for the Android app build (see [front/ANDROID.md](front/ANDROID.md)) | `onespend-android` |
+| `VITE_DEV_BYPASS_AUTH`  | Dev/e2e only: skips the SSO login and enters the app as a test user. Never set it in a production build. | `true` (dev and e2e only) |
+| `VITE_E2E`              | Dev/e2e only: removes the fixed dev-mode banner that would otherwise swallow clicks in Playwright. | `true` (dev and e2e only) |
+
+> The two last variables are set by the e2e runner itself
+> (`front/playwright.config.ts`); a local `pnpm run dev` can set them to
+> reach the app without an SSO round trip.
 <!-- markdownlint-enable MD013 -->
 
 > See [section 2](#2-sso-authentication) to obtain SSO credentials.
@@ -289,7 +298,8 @@ After enabling SSL, update `.env` files to use `https://`.
 
 ## 7. Cron
 
-OneSpend uses Laravel's scheduler for scheduled tasks:
+OneSpend uses Laravel's scheduler for scheduled tasks. The schedule is
+defined in `back/routes/console.php`:
 
 - Data cleanup: daily 3:00 AM
 - Sync monitor: every 10 minutes

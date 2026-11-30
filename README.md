@@ -23,8 +23,11 @@ Multi-platform personal expense management app.
 - **State:** Pinia
 - **Charts:** Chart.js + vue-chartjs
 - **i18n:** `vue-i18n` 9 with `es` + `en` locale files; a language selector in the side menu lets the user switch at runtime
-- **Offline-first:** Sync engine with conflict resolution
+- **Auth:** SSO client consumed from npm (`@dowardev/sso-client`), OAuth2 Authorization Code with PKCE + DPoP
+- **Offline-first:** Sync engine with conflict resolution; the backend splits the sync into one processor per entity
+- **Sync operations:** dead letter queue (DLQ) with retry and clear UI, plus a local↔server divergence detector
 - **Build:** Vite 5
+- **Quality:** oxlint + eslint (`pnpm run lint`), `vue-tsc` typecheck (`pnpm run typecheck`), oxfmt (`pnpm run format`)
 - **Tests:** Vitest (unit), Playwright (e2e + i18n audit)
 
 ### Backend (`back/`)
@@ -35,7 +38,8 @@ Multi-platform personal expense management app.
   (`sso.auth`, `sso.user` middleware)
 - **SSO packages:** local `composer install` requires the sibling `sso` checkout at `../sso` (composer path repository; CI checks it out automatically)
 - **Queues:** Database driver (sync in production)
-- **Schedule:** Daily cleanup 3 AM, monitor every 10 min
+- **Sync:** one processor per entity under `back/app/Services/Sync/Processors` (accounts, budget entries, attachments, providers, recurring records)
+- **Schedule:** Daily cleanup 3 AM, monitor every 10 min (`back/routes/console.php`)
 - **Tests:** PHPUnit
 
 ## Project Structure
@@ -105,6 +109,21 @@ rebuilding the APK / web bundle. Sync is opt-in: the app does not make
 any HTTP request to the bundled URL until the user explicitly enables
 it. This lets a single build serve users who self-host, users who use
 the author server, and users who do not sync at all.
+
+The same screen also overrides the SSO endpoints: **URL del servidor SSO**
+(`ssoServerUrl`) and **URL del panel de login** (`ssoFrontendUrl`). Both
+are persisted in `configDb`, and the build-time variables
+(`VITE_SSO_URL`, `VITE_SSO_FRONTEND_URL`) are only the fallback. SSO has no
+opt-out: login is always required to reach the app.
+
+### Sync operations
+
+The **Sincronización** entry of the side menu opens `/sync`, which covers:
+
+- **Divergence diagnostic**: compares the local IndexedDB state with the
+  server snapshot and reports where the two disagree.
+- **Dead letter queue** (`/sync/dlq`): the operations that could not be
+  synced, with a retry per item, a retry-all action and a clear-all action.
 
 ### Languages
 
