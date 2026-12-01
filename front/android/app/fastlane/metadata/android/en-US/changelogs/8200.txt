@@ -1,8 +1,6 @@
 v0.82.0
-• The account settings now show the account name, its current balance and the full list of transactions, and you can adjust the balance right there: the difference between the balance you type and the current one is saved as a regular income or expense, so it shows up in the account history like any other movement.
-• Setting an account balance no longer rewrites the stored balance: it records the difference as a regular income or expense entry, so every adjustment is auditable and syncs like any other movement.
-• The app no longer shows a blank screen when it is built without an SSO server configured.
-• Conflict amounts are now formatted with the app currency instead of euros, so a push conflict shows the same currency as the rest of the app.
-• The app is translated end to end: the message catalogs are complete and the sync, auth, budget, recurring, statistics and supplier views follow the active language.
-• Month and weekday names, and the year in short dates, follow the app language.
-• The F-Droid download entry works again and the downloads page is translated.
+• The account settings show the name, the current balance and every transaction, and you can adjust the balance right there.
+• Adjusting the balance no longer rewrites the stored balance: it records the difference as an income or expense, so every adjustment is auditable.
+• The app no longer gets stuck on a blank screen when it starts.
+• Conflicts are shown in the app currency, not in euros.
+• The app is translated end to end and month and weekday names follow the language.

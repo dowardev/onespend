@@ -1,8 +1,6 @@
 v0.82.0
-• La configuración de cuentas ahora muestra el nombre de la cuenta, su saldo actual y la lista completa de movimientos, y permite ajustar el saldo en el lugar: la diferencia entre el saldo que escribís y el actual se guarda como un ingreso o egreso regular, así aparece en el historial de la cuenta como cualquier otro movimiento.
-• Ajustar el saldo de una cuenta ya no reescribe el saldo guardado: registra la diferencia como un ingreso o egreso regular, así cada ajuste queda registrado y se sincroniza como cualquier otro movimiento.
-• La app ya no muestra una pantalla en blanco cuando se compila sin un servidor SSO configurado.
-• Los montos de los conflictos ahora se formatean con la moneda de la app en lugar de euros, así un conflicto de sincronización muestra la misma moneda que el resto de la app.
-• La app está traducida de punta a punta: los catálogos de mensajes están completos y las vistas de sincronización, autenticación, presupuesto, recurrentes, estadísticas y proveedores siguen el idioma activo.
-• Los nombres de mes y de día, y el año en las fechas cortas, siguen el idioma de la app.
-• La entrada de descarga de F-Droid volvió a funcionar y la página de descargas está traducida.
+• La configuración de cuentas muestra el nombre, el saldo actual y todos los movimientos, y permite ajustar el saldo en el lugar.
+• Ajustar el saldo ya no reescribe el saldo guardado: registra la diferencia como un ingreso o egreso, así cada ajuste queda registrado.
+• La app ya no se queda en pantalla blanca al iniciar.
+• Los conflictos se muestran en la moneda de la app, no en euros.
+• La app está traducida de punta a punta y los nombres de mes y día siguen el idioma.
