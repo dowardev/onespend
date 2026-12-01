@@ -97,7 +97,7 @@ Builds:
 
   - versionName: 0.82.0
     versionCode: 8200
-    commit: 361e8131526dde17d1d0117a5697f1471d236912
+    commit: c0b1b439de0bb66b2986a8145d32e696b8673ab4
     subdir: front/android/app
     sudo:
       - echo "deb https://deb.debian.org/debian forky main" > /etc/apt/sources.list.d/forky.list

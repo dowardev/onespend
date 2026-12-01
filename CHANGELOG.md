@@ -9,7 +9,7 @@ SPDX-License-Identifier: AGPL-3.0-only
 ## [Unreleased]
 
 ### Changed
-- **`fdroid/com.dowardev.onespend.yml`**: the F-Droid recipe now carries the build block for 0.82.0 (versionCode 8200) pointing at the release commit, so the checkupdates bot can publish the build. The 0.82.0 release notes were also trimmed to the 500 characters the F-Droid metadata spec allows.
+- **`fdroid/com.dowardev.onespend.yml`**: the F-Droid recipe now carries the build block for 0.82.0 (versionCode 8200) pointing at the commit that carries the trimmed 0.82.0 notes, so the checkupdates bot can publish the build. The 0.82.0 release notes were also trimmed to the 500 characters the F-Droid metadata spec allows.
 
 ### Fixed
 - **`.github/workflows/ci.yml`**: the lint and unit test jobs (`backend_lint`, `frontend_lint`, `backend_test`, `frontend_test`) only ran on release tags, so a pull request could be merged with a lint error or a failing unit test and the failure only showed up on the release. They now run on every pull request as well, and they are part of the required status checks.
