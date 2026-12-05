@@ -213,7 +213,11 @@ one_attempt_case
 # The workflow that calls the script must pass the credentials and the target:
 # a typo in a variable name would only surface at deploy time otherwise.
 workflow_file=""
-for candidate in .github/workflows/*.yml; do
+# The workflows are looked up relative to this script, not to the current
+# directory: the test has to pass no matter where it is invoked from.
+workflows_dir="$script_dir/../workflows"
+for candidate in "$workflows_dir"/*.yml; do
+  [ -f "$candidate" ] || continue
   if grep -q "ssh-preflight.sh" "$candidate"; then
     workflow_file="$candidate"
     break
