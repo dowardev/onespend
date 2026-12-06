@@ -3,18 +3,63 @@
 This directory documents how OneSpend is published on
 [F-Droid](https://f-droid.org) and how that differs from other stores.
 
-Status: the app is in the index since v0.79.0. The 0.81.0 (versionCode 8100)
-build block is merged upstream in
+Status: the app is in the index since v0.79.0, and 0.81.0 (versionCode 8100)
+is the published version. The 0.81.0 build block was merged upstream in
 [fdroiddata](https://gitlab.com/fdroid/fdroiddata) `master` — commit `c883782`
 ("bot: Update OneSpend to 8100"), the squash of merge request
 [`!56840`](https://gitlab.com/fdroid/fdroiddata/-/merge_requests/56840), which
 F-Droid's `checkupdates` bot opened on its own when the `v0.81.0` tag was
 published and a maintainer merged. The 0.79.0 and 0.80.0 build blocks are
-unchanged upstream.
+unchanged upstream. The 0.82.0 build block (versionCode 8200) is submitted by
+hand, in merge request
+[`!60925`](https://gitlab.com/fdroid/fdroiddata/-/merge_requests/60925),
+because the release notes at the `v0.82.0` tag are over the 500 characters the
+metadata spec allows and only the trimmed ones live in a later commit.
 
-The buildserver still has to publish the 0.81.0 APK: until
-`https://f-droid.org/repo/com.dowardev.onespend_8100.apk` answers `200`, the
-version is not in the index yet.
+### Repository migration: GitLab → GitHub
+
+The project lives in **GitHub** (`https://github.com/dowardev/onespend`), and
+CI/CD moved to GitHub Actions. The F-Droid recipe still declared the old
+GitLab repository, which stopped receiving tags after `v0.81.0` — that is why
+the `checkupdates` bot never saw `v0.82.0`.
+
+Merge request
+[`!60896`](https://gitlab.com/fdroid/fdroiddata/-/merge_requests/60896)
+updated `Repo`, `Binaries`, `SourceCode` and `IssueTracker` to the GitHub
+URLs. It deliberately added **no build block**, so `checkupdates` can add
+0.82.0 (versionCode 8200) now that the new `Repo` is merged and the bot can
+see the `v0.82.0` tag.
+
+Upstream `master` now points at the GitHub repository. The 0.82.0 build block
+is added by merge request
+[`!60925`](https://gitlab.com/fdroid/fdroiddata/-/merge_requests/60925)
+instead of waiting for the bot: the bot
+pins the tag commit, and the release notes at that commit are over the
+metadata limit, so the published notes would be cut mid-sentence. A version
+that already has a build block is not proposed again by the bot, so the two
+merge requests do not collide — but if the bot's one lands first, a hand-made
+block for the same versionCode fails the schema validation with
+`non-unique elements`.
+
+### The 0.82.0 release APK
+
+The signed APK for 0.82.0 is published as a GitHub release asset named
+`onespend-0.82.0.apk`, which is what the `Binaries` URL resolves:
+
+```
+https://github.com/dowardev/onespend/releases/download/v%v/onespend-%v.apk
+```
+
+Verified locally before publishing: the signer SHA-256 is
+`c6d2961a958ea23a36925ea818e0605b28c9f8e60f84f0432c7e68ee595fccce`, the
+same one `AllowedAPKSigningKeys` declares, only the v2 signature scheme is
+used with no extra signing block, and the bundle carries the public endpoints
+(`onespend-back.dowar.xyz`, `auth.dowar.xyz`), the native client
+(`onespend-android`), the `OneSpend` app name and the service worker files.
+
+> `gh release create <tag> <file>#<label>` only sets the display title: the
+> stored file keeps its original name, and the `Binaries` URL 404s. Upload the
+> file under its final name instead (`gh release upload <tag> <file>`).
 
 ## How F-Droid publishing works
 
@@ -43,7 +88,7 @@ The recipe declares both `Binaries` (our published APK) and
 `AllowedAPKSigningKeys` (our release key fingerprint):
 
 ```yaml
-Binaries: https://gitlab.com/dowardev/onespend/-/releases/v%v/downloads/onespend-%v.apk
+Binaries: https://github.com/dowardev/onespend/releases/download/v%v/onespend-%v.apk
 AllowedAPKSigningKeys: c6d2961a958ea23a36925ea818e0605b28c9f8e60f84f0432c7e68ee595fccce
 ```
 
@@ -120,6 +165,21 @@ Current build block:
 | `versionCode` | `8100` (`"versionCode"` in `front/package.json`) |
 | `commit` | `810eee6ba0cfd1187f96388413502e1f51dc4661` — full SHA, never a tag |
 
+The mirror in this repo carries a 0.82.0 (versionCode 8200) block,
+pinned to `1dcd55738ca5aa340de0b47fa511e2b2a8cf3915`, the commit that holds
+the release notes trimmed to the 500 characters the metadata spec allows. That
+commit is reachable from `main`, which matters: the build server clones the
+pinned revision, and a commit that only exists on a side branch becomes
+unreachable once the branch is deleted. The same block is the one submitted
+upstream, so the published build carries the trimmed notes.
+
+The `v0.82.0` tag points at a different commit
+(`361e8131526dde17d1d0117a5697f1471d236912`), whose `8200.txt` is 1102
+characters. `fdroidserver` truncates a changelog silently at the limit instead
+of failing, so the longer file would not have broken the build, but the
+visible notes would have been cut mid-sentence. The pinned commit has the same
+application code as the tag, so both produce the same APK.
+
 The recipe pins the **full commit hash** on purpose: a tag can be moved, a hash
 cannot, and the buildserver needs an immutable revision.
 
@@ -158,13 +218,16 @@ versionCode.
    git tag vX.Y.Z
    git push origin main vX.Y.Z
    ```
-5. Build the signed release APK (see Build steps) and publish it as a GitLab
+5. Build the signed release APK (see Build steps) and publish it as a GitHub
    release asset named `onespend-X.Y.Z.apk`, so the `Binaries` URL resolves:
    ```bash
-   glab release create vX.Y.Z --repo dowardev/onespend \
+   gh release create vX.Y.Z --repo dowardev/onespend \
      "/path/to/app-release.apk#onespend-X.Y.Z.apk"
    ```
-   Verify the download works before moving on.
+   Verify the download works before moving on. Without this asset F-Droid
+   still builds the version, but it cannot run the reproducible build check
+   against our APK and signs with its own key, which breaks update
+   compatibility with the other channels.
 6. F-Droid's `checkupdates` bot reacts to the tag: it opens a merge request
    with the new build block ("bot: Update OneSpend to `<versionCode>`"), a
    maintainer merges it, and `master` ends up with the new block plus the
@@ -176,6 +239,12 @@ versionCode.
    branch from the current upstream `master` (not from a fork's own `master`,
    which lags behind) so the diff shows only the new build block, and pin the
    **full commit hash** instead of the tag.
+   The exception is a version whose release notes at the tag commit are over
+   the 500 characters the metadata spec allows and whose trimmed notes live
+   in a later commit: the bot would pin the tag and the notes would be cut
+   mid-sentence. Then open the merge request by hand first, pinned to the
+   commit that carries the trimmed notes — the bot does not propose a version
+   that already has a build block.
 7. Wait for the buildserver. It compiles the recipe, runs the reproducible
    build check against our signed APK and only then publishes the version to
    the index. This takes **3 to 4 days** in practice: 0.79.0 took 4 days and
@@ -228,7 +297,12 @@ version.
 
 - Never open a merge request to `fdroiddata` for a version you already
   tagged: the `checkupdates` bot opens one on its own, and a duplicate block
-  fails the schema validation.
+  fails the schema validation. A merge request that only corrects the
+  repository URLs (`Repo`, `Binaries`, `SourceCode`, `IssueTracker`) is the
+  exception, because the bot cannot react to a tag it cannot see. So is a
+  version whose trimmed release notes live in a commit after the tag: the
+  block is then opened by hand, pinned to that commit, before the bot
+  proposes its own.
 - Never move a tag that a recipe already pins — submit a new version instead.
 - Never commit a keystore or its passwords.
 - Never enable the Downloads page F-Droid entry before the app is live in the

@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
-- The 0.82.0 build can now be published on F-Droid: the recipe carries the build block for versionCode 8200 and the release notes were trimmed to the 500 characters the F-Droid metadata spec allows.
+- The 0.82.0 build can now be published on F-Droid: the recipe carries the build block for versionCode 8200, the release notes were trimmed to the 500 characters the F-Droid metadata spec allows, and the block is submitted upstream so the build is published with those trimmed notes.
 
 ## [v0.82.0] - 2026-11-28
 
