@@ -11,9 +11,10 @@ is the published version. The 0.81.0 build block was merged upstream in
 F-Droid's `checkupdates` bot opened on its own when the `v0.81.0` tag was
 published and a maintainer merged. The 0.79.0 and 0.80.0 build blocks are
 unchanged upstream. The 0.82.0 build block (versionCode 8200) is submitted by
-hand, because the release notes at the `v0.82.0` tag are over the 500
-characters the metadata spec allows and only the trimmed ones live in a later
-commit.
+hand, in merge request
+[`!60925`](https://gitlab.com/fdroid/fdroiddata/-/merge_requests/60925),
+because the release notes at the `v0.82.0` tag are over the 500 characters the
+metadata spec allows and only the trimmed ones live in a later commit.
 
 ### Repository migration: GitLab → GitHub
 
@@ -30,7 +31,9 @@ URLs. It deliberately added **no build block**, so `checkupdates` can add
 see the `v0.82.0` tag.
 
 Upstream `master` now points at the GitHub repository. The 0.82.0 build block
-is added by a separate merge request instead of waiting for the bot: the bot
+is added by merge request
+[`!60925`](https://gitlab.com/fdroid/fdroiddata/-/merge_requests/60925)
+instead of waiting for the bot: the bot
 pins the tag commit, and the release notes at that commit are over the
 metadata limit, so the published notes would be cut mid-sentence. A version
 that already has a build block is not proposed again by the bot, so the two
