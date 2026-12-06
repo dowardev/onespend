@@ -155,3 +155,5 @@ later version. See the [LICENSE](LICENSE) file for the full text.
 
 The `@dowardev/sso-client` package (consumed from the npm registry; source in the `sso` repo) is distributed
 under the MIT license (permissive).
+
+[![Built with Gentle-AI](https://raw.githubusercontent.com/Gentleman-Programming/gentle-ai/main/docs/assets/brand/built-with-gentle-ai.png)](https://github.com/Gentleman-Programming/gentle-ai)
