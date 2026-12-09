@@ -46,6 +46,19 @@ const TRANSACTIONS: TransactionRow[] = [
   { id: 'tx-2', date: '2026-01-11', type: 'egreso', amount: 200, createdAt: 2, name: 'Compra' },
 ];
 
+/**
+ * The movements of three days whose dates do not follow their creation time:
+ * the applied balance is the newest movement of the account even when it is
+ * dated before the others, so the days must follow the newest movement they
+ * contain and not their date.
+ */
+const ORDERED_TRANSACTIONS: TransactionRow[] = [
+  { id: 'tx-1', date: '2026-01-10', type: 'ingreso', amount: 1000, createdAt: 1, name: 'Salario' },
+  { id: 'tx-2', date: '2026-01-10', type: 'ingreso', amount: 100, createdAt: 2, name: 'Bono' },
+  { id: 'tx-3', date: '2026-01-20', type: 'egreso', amount: 200, createdAt: 3, name: 'Compra' },
+  { id: 'tx-4', date: '2026-01-05', type: 'ingreso', amount: 50, createdAt: 4, name: 'Ajuste' },
+];
+
 function mountModal(params: { account?: Account | null; transactions?: TransactionRow[] } = {}) {
   const i18n = createI18n({
     legacy: false,
@@ -315,6 +328,17 @@ describe('AddAccountComponent · account configuration modal', () => {
       expect(wrapper.findAll('.agenda-item')).toHaveLength(2);
       expect(movementRow(wrapper, 'Salario').text()).toContain('Salario');
       expect(movementRow(wrapper, 'Compra').text()).toContain('Compra');
+    });
+
+    it('lists the days by their newest movement and the movements of a day from the newest to the oldest', () => {
+      const wrapper = mountModal({ account: ACCOUNT, transactions: ORDERED_TRANSACTIONS });
+
+      const names = wrapper.findAll('.agenda-item').map((item) =>
+        ORDERED_TRANSACTIONS.find((tx) => item.text().includes(tx.name))?.name,
+      );
+
+      expect(names).toEqual(['Ajuste', 'Compra', 'Bono', 'Salario']);
+      expect(wrapper.findAll('.day-divider')).toHaveLength(3);
     });
 
     it('shows the empty state when the account has no movements', () => {

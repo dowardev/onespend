@@ -12,10 +12,15 @@ import 'fake-indexeddb/auto';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { setActivePinia, createPinia } from 'pinia';
 
+const { syncEntryMock, syncAccountMock } = vi.hoisted(() => ({
+  syncEntryMock: vi.fn(),
+  syncAccountMock: vi.fn(),
+}));
+
 vi.mock('@/services/syncQueue', () => ({
   syncQueue: {
-    syncEntry: vi.fn(),
-    syncAccount: vi.fn(),
+    syncEntry: syncEntryMock,
+    syncAccount: syncAccountMock,
   },
 }));
 
@@ -44,6 +49,7 @@ describe('useAccountBalance · applying a new balance against the real storage',
     vi.clearAllMocks();
     setActivePinia(createPinia());
     await db.budgetEntries.clear();
+    await db.accounts.clear();
   });
 
   it('persists an income when the target balance is above the current one', async () => {
@@ -113,5 +119,23 @@ describe('useAccountBalance · applying a new balance against the real storage',
 
     expect(applied).toBe(false);
     expect(await db.budgetEntries.count()).toBe(0);
+  });
+
+  it('leaves the account and its initial balance untouched', async () => {
+    await db.accounts.put({ sync_id: 'acc-1', name: 'Banco', initialBalance: 1000 });
+
+    const { applyTargetBalance } = useAccountBalance();
+
+    await applyTargetBalance({
+      accountId: 'acc-1',
+      targetBalance: 1500,
+      currentBalance: 1000,
+    });
+
+    const stored = await db.accounts.get('acc-1');
+
+    expect(stored?.initialBalance).toBe(1000);
+    expect(syncAccountMock).not.toHaveBeenCalled();
+    expect(syncEntryMock).toHaveBeenCalledTimes(1);
   });
 });
