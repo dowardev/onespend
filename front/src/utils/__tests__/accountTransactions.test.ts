@@ -106,13 +106,40 @@ describe('accountTransactions · order', () => {
     expect(accountTransactions({ entries, accountId: 'acc-1' }).map((tx) => tx.id)).toEqual([2, 1]);
   });
 
-  it('breaks a tie on the same date and creation with the newest id first', () => {
+  it('breaks a tie on the same date and creation with the newest numeric id first', () => {
     const entries = [
       { id: 1, date: '2026-01-10', createdAt: 10, accountId: 'acc-1' },
       { id: 2, date: '2026-01-10', createdAt: 10, accountId: 'acc-1' },
     ];
 
     expect(accountTransactions({ entries, accountId: 'acc-1' }).map((tx) => tx.id)).toEqual([2, 1]);
+  });
+
+  it('keeps the input order when the ids are the UUIDs of the production rows', () => {
+    // In production the id of a movement is the UUID of its `sync_id`
+    // (`mapEntryRow` in `stores/budgetEntriesStore.ts`), and the tie-break of
+    // the util is numeric (`Number(b.id) || 0`): it cannot order two UUIDs,
+    // so the sort is stable and the input order wins. This test pins that
+    // effective behaviour instead of a numeric order that never happens.
+    const entries = [
+      {
+        id: '6f1c2a54-0000-4000-8000-000000000001',
+        date: '2026-01-10',
+        createdAt: 10,
+        accountId: 'acc-1',
+      },
+      {
+        id: '6f1c2a54-0000-4000-8000-000000000002',
+        date: '2026-01-10',
+        createdAt: 10,
+        accountId: 'acc-1',
+      },
+    ];
+
+    expect(accountTransactions({ entries, accountId: 'acc-1' }).map((tx) => tx.id)).toEqual([
+      '6f1c2a54-0000-4000-8000-000000000001',
+      '6f1c2a54-0000-4000-8000-000000000002',
+    ]);
   });
 });
 

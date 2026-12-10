@@ -28,20 +28,27 @@ import { useAccountBalance } from '@/composables/useAccountBalance';
 import { db } from '@/db/OneSpendDB';
 import { computeAccountsBalances } from '@/utils/accountBalance';
 
-const ACCOUNT = { id: 'acc-1', initialBalance: 1000 };
+const ACCOUNT_ID = 'acc-1';
 
-// This spec loads the real Dexie database, the real controllers and the real
-// Pinia stores. The suite runs the files in parallel, so the default 5s
-// timeout is too tight when the machine is busy.
-vi.setConfig({ testTimeout: 20000 });
+async function seedAccount() {
+  await db.accounts.put({
+    sync_id: ACCOUNT_ID,
+    name: 'Banco',
+    initialBalance: 1000,
+  });
+}
 
-function balanceOf(rows: Array<Record<string, unknown>>) {
+// The balance is computed from the PERSISTED account, not from a constant:
+// a hardcoded opening balance would hide a row that was never stored.
+async function balanceOf(rows: Array<Record<string, unknown>>) {
+  const account = await db.accounts.get(ACCOUNT_ID);
+
   const balances = computeAccountsBalances({
-    accounts: [ACCOUNT],
+    accounts: [{ id: ACCOUNT_ID, initialBalance: account?.initialBalance }],
     entries: rows as never,
   });
 
-  return balances.get(String(ACCOUNT.id));
+  return balances.get(ACCOUNT_ID);
 }
 
 describe('useAccountBalance · applying a new balance against the real storage', () => {
@@ -50,13 +57,14 @@ describe('useAccountBalance · applying a new balance against the real storage',
     setActivePinia(createPinia());
     await db.budgetEntries.clear();
     await db.accounts.clear();
+    await seedAccount();
   });
 
   it('persists an income when the target balance is above the current one', async () => {
     const { applyTargetBalance } = useAccountBalance();
 
     const applied = await applyTargetBalance({
-      accountId: 'acc-1',
+      accountId: ACCOUNT_ID,
       targetBalance: 1500,
       currentBalance: 1000,
     });
@@ -69,15 +77,16 @@ describe('useAccountBalance · applying a new balance against the real storage',
     expect(rows[0]).toMatchObject({
       entryType: 'ingreso',
       amount: 500,
-      accountId: 'acc-1',
+      accountId: ACCOUNT_ID,
     });
+    expect(await db.accounts.count()).toBe(1);
   });
 
   it('persists an expense when the target balance is below the current one', async () => {
     const { applyTargetBalance } = useAccountBalance();
 
     const applied = await applyTargetBalance({
-      accountId: 'acc-1',
+      accountId: ACCOUNT_ID,
       targetBalance: 400,
       currentBalance: 1000,
     });
@@ -90,29 +99,30 @@ describe('useAccountBalance · applying a new balance against the real storage',
     expect(rows[0]).toMatchObject({
       entryType: 'egreso',
       amount: 600,
-      accountId: 'acc-1',
+      accountId: ACCOUNT_ID,
     });
+    expect(await db.accounts.count()).toBe(1);
   });
 
   it('leaves the balance of the account at the target', async () => {
     const { applyTargetBalance } = useAccountBalance();
 
     await applyTargetBalance({
-      accountId: 'acc-1',
+      accountId: ACCOUNT_ID,
       targetBalance: 1500,
       currentBalance: 1000,
     });
 
     const rows = await db.budgetEntries.toArray();
 
-    expect(balanceOf(rows as never)).toBe(1500);
+    expect(await balanceOf(rows as never)).toBe(1500);
   });
 
   it('persists nothing when the target balance already matches the current one', async () => {
     const { applyTargetBalance } = useAccountBalance();
 
     const applied = await applyTargetBalance({
-      accountId: 'acc-1',
+      accountId: ACCOUNT_ID,
       targetBalance: 1000,
       currentBalance: 1000,
     });
@@ -122,19 +132,18 @@ describe('useAccountBalance · applying a new balance against the real storage',
   });
 
   it('leaves the account and its initial balance untouched', async () => {
-    await db.accounts.put({ sync_id: 'acc-1', name: 'Banco', initialBalance: 1000 });
-
     const { applyTargetBalance } = useAccountBalance();
 
     await applyTargetBalance({
-      accountId: 'acc-1',
+      accountId: ACCOUNT_ID,
       targetBalance: 1500,
       currentBalance: 1000,
     });
 
-    const stored = await db.accounts.get('acc-1');
+    const stored = await db.accounts.get(ACCOUNT_ID);
 
     expect(stored?.initialBalance).toBe(1000);
+    expect(await db.accounts.count()).toBe(1);
     expect(syncAccountMock).not.toHaveBeenCalled();
     expect(syncEntryMock).toHaveBeenCalledTimes(1);
   });

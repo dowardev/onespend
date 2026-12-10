@@ -43,6 +43,10 @@ describe('accountsController · persistence of the accounts', () => {
     vi.clearAllMocks();
     setActivePinia(createPinia());
     await db.accounts.clear();
+    // The other persistence spec writes movements in the same fake-indexeddb
+    // database: cleaning both tables keeps the two files independent of the
+    // order in which vitest runs them.
+    await db.budgetEntries.clear();
     accountsRef.value = [];
   });
 
@@ -91,19 +95,28 @@ describe('accountsController · persistence of the accounts', () => {
       account: { name: 'Banco', initialBalance: 100 },
     });
 
+    const updatedAtBefore = Date.now();
+
     await accountsController.updateAccount({
       account: {
         id: saved.id,
         sync_id: saved.sync_id,
         name: 'Banco Ahorro',
-        initialBalance: 100,
+        // A DIFFERENT balance and the original creation date: with the same
+        // value as the stored one, the assertion could not tell "preserved"
+        // from "overwritten with the same number".
+        initialBalance: 250,
+        createdAt: saved.createdAt,
+        updatedAt: saved.updatedAt,
       },
     });
 
     const row = await accountsDb.getBySyncId({ syncId: saved.sync_id! });
 
     expect(row!.name).toBe('Banco Ahorro');
-    expect(row!.initialBalance).toBe(100);
+    expect(row!.initialBalance).toBe(250);
+    expect(row!.createdAt).toBe(saved.createdAt);
+    expect(row!.updatedAt).toBeGreaterThanOrEqual(updatedAtBefore);
     expect(await accountsDb.getAll()).toHaveLength(1);
   });
 
@@ -129,7 +142,7 @@ describe('accountsController · persistence of the accounts', () => {
   it('refuses to update an account without id', async () => {
     await expect(
       accountsController.updateAccount({ account: { name: 'Banco', initialBalance: 0 } }),
-    ).rejects.toThrow();
+    ).rejects.toThrow('Account must have id to be updated');
   });
 
   it('removes the account from the database and queues the deletion', async () => {
