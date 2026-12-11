@@ -13,6 +13,7 @@ import { IonAlert, IonButton, IonInput } from '@ionic/vue';
 import es from '@/locales/es.json';
 import en from '@/locales/en.json';
 import AddAccountComponent from '@/views/suppliers/accounts/modals/AddAccountComponent.vue';
+import { formatCurrency } from '@/utils/currency';
 import type { Account } from '@/stores/accountsStore';
 import type { TransactionRow } from '@/types/account';
 
@@ -339,6 +340,35 @@ describe('AddAccountComponent · account configuration modal', () => {
 
       expect(names).toEqual(['Ajuste', 'Compra', 'Bono', 'Salario']);
       expect(wrapper.findAll('.day-divider')).toHaveLength(3);
+    });
+
+    it('shows the accumulated balance of every movement and the total of every day', () => {
+      const wrapper = mountModal({ account: ACCOUNT, transactions: ORDERED_TRANSACTIONS });
+
+      // The balances are computed in chronological order (Salario, Bono, Compra,
+      // Ajuste) and shown in the display order (Ajuste, Compra, Bono, Salario).
+      const balances = wrapper
+        .findAll('.agenda-item')
+        .map((row) => row.find('.movement-end p').text().trim());
+
+      expect(balances).toEqual([
+        formatCurrency({ value: 1450 }),
+        formatCurrency({ value: 1400 }),
+        formatCurrency({ value: 1600 }),
+        formatCurrency({ value: 1500 }),
+      ]);
+
+      const dayTotals = wrapper.findAll('.day-divider').map((divider) => {
+        const labels = divider.findAll('ion-label');
+
+        return labels[labels.length - 1].text().trim();
+      });
+
+      expect(dayTotals).toEqual([
+        formatCurrency({ value: 50 }),
+        formatCurrency({ value: -200 }),
+        formatCurrency({ value: 1100 }),
+      ]);
     });
 
     it('shows the empty state when the account has no movements', () => {
