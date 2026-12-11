@@ -30,7 +30,10 @@ const { entries, accountsControllerMock, budgetEntriesControllerMock, applyTarge
       deleteAccount: vi.fn(async () => undefined),
     },
     budgetEntriesControllerMock: {
-      getAllEntries: vi.fn(() => []),
+      // The card reads the movements of the modal with `getAllEntries` and
+      // detaches them with `getEntries`: two different sources, as in
+      // production.
+      getAllEntries: vi.fn(() => entries),
       getEntries: vi.fn(() => entries),
       updateIngreso: vi.fn(async () => undefined),
     },
@@ -133,6 +136,8 @@ describe('AccountCards · persistence of the account configuration modal', () =>
   beforeEach(() => {
     vi.clearAllMocks();
     entries.length = 0;
+    budgetEntriesControllerMock.getAllEntries.mockReturnValue(entries);
+    budgetEntriesControllerMock.getEntries.mockReturnValue(entries);
   });
 
   describe('creating an account', () => {
@@ -223,6 +228,34 @@ describe('AccountCards · persistence of the account configuration modal', () =>
     });
   });
 
+  describe('the movements of the account', () => {
+    it('shows the movements it reads from getAllEntries', async () => {
+      entries.push({
+        id: 'entry-1',
+        date: '2026-01-10',
+        entryType: 'ingreso',
+        amount: 100,
+        accountId: 'acc-1',
+        createdAt: 10,
+        name: 'Salario',
+      });
+      const wrapper = mountCards();
+
+      await openModalForAccount(wrapper, 'Banco');
+
+      expect(modal(wrapper).props('transactions')).toEqual([
+        {
+          id: 'entry-1',
+          date: '2026-01-10',
+          type: 'ingreso',
+          amount: 100,
+          createdAt: 10,
+          name: 'Salario',
+        },
+      ]);
+    });
+  });
+
   describe('deleting an account', () => {
     it('detaches the movements of the account and deletes it', async () => {
       entries.push({ id: 'entry-1', accountId: 'acc-1' });
@@ -242,6 +275,22 @@ describe('AccountCards · persistence of the account configuration modal', () =>
 
     it('leaves the movements of other accounts untouched', async () => {
       entries.push({ id: 'entry-1', accountId: 'acc-2' });
+      const wrapper = mountCards();
+
+      await openModalForAccount(wrapper, 'Banco');
+      modal(wrapper).vm.$emit('delete', 'acc-1');
+      await flushPromises();
+
+      expect(budgetEntriesControllerMock.updateIngreso).not.toHaveBeenCalled();
+      expect(accountsControllerMock.deleteAccount).toHaveBeenCalledWith({ id: 'acc-1' });
+    });
+
+    it('detaches the movements it reads from getEntries and not from getAllEntries', async () => {
+      // The detachment walks `getEntries`, the movements of the modal come
+      // from `getAllEntries`: a movement that only `getAllEntries` knows is
+      // shown in the modal but never detached.
+      entries.push({ id: 'entry-1', accountId: 'acc-1' });
+      budgetEntriesControllerMock.getEntries.mockReturnValue([]);
       const wrapper = mountCards();
 
       await openModalForAccount(wrapper, 'Banco');
