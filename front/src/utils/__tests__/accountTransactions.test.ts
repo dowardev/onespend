@@ -12,9 +12,36 @@
 // balance.
 
 import { describe, expect, it } from 'vitest';
-import { accountBalanceFromTransactions, accountTransactions } from '../accountTransactions';
+import type { BudgetEntryGroupRow } from '@/db/types';
+import {
+  accountBalanceFromTransactions,
+  accountTransactions,
+  type AccountTransactionEntry,
+} from '../accountTransactions';
 
-const ENTRIES = [
+/**
+ * The groups of the movements, with the shape of the rows the database
+ * stores (`BudgetEntryGroupRow`): the util only reads `accountId`, but a
+ * fixture with the real shape is the only one that notices a drift between
+ * the type of the util and the row of production.
+ */
+const GROUP_OF_THE_COMPRA: BudgetEntryGroupRow = {
+  id: 1,
+  sync_id: 'group-1',
+  entrySyncId: 'entry-2',
+  accountId: 'acc-2',
+  amount: 200,
+};
+
+const GROUP_OF_THE_GROUPAL: BudgetEntryGroupRow = {
+  id: 2,
+  sync_id: 'group-2',
+  entrySyncId: 'entry-4',
+  accountId: 'acc-1',
+  amount: 70,
+};
+
+const ENTRIES: AccountTransactionEntry[] = [
   {
     id: 1,
     date: '2026-01-10',
@@ -30,7 +57,7 @@ const ENTRIES = [
     entryType: 'egreso',
     amount: 200,
     accountId: 'acc-1',
-    groups: [{ accountId: 'acc-2' }],
+    groups: [GROUP_OF_THE_COMPRA],
     createdAt: 20,
     name: 'Compra',
   },
@@ -49,7 +76,7 @@ const ENTRIES = [
     entryType: 'ingreso',
     amount: 70,
     accountId: null,
-    groups: [{ accountId: 'acc-1' }],
+    groups: [GROUP_OF_THE_GROUPAL],
     createdAt: 40,
     name: 'Grupal',
   },
@@ -95,6 +122,19 @@ describe('accountTransactions · attribution', () => {
 describe('accountTransactions · order', () => {
   it('lists the movements from the newest to the oldest', () => {
     expect(idsOf('acc-1')).toEqual([4, 2, 1]);
+  });
+
+  it('orders by the date of the movement before its creation time', () => {
+    // The date is the primary key of the order of the util: a movement
+    // created later but dated earlier is listed after the one dated later.
+    // The list of the modal does not depend on it: the modal reorders the
+    // movements by creation time to build its blocks (see #22).
+    const entries = [
+      { id: 1, date: '2026-01-10', createdAt: 30, accountId: 'acc-1' },
+      { id: 2, date: '2026-01-20', createdAt: 10, accountId: 'acc-1' },
+    ];
+
+    expect(accountTransactions({ entries, accountId: 'acc-1' }).map((tx) => tx.id)).toEqual([2, 1]);
   });
 
   it('breaks a tie on the same date with the newest creation first', () => {
