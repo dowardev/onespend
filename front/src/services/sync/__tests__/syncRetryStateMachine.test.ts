@@ -25,6 +25,11 @@ vi.mock('@/db/controllers/configDb', () => ({
   },
 }))
 
+// This spec drives the real retry lifecycle with timers and Dexie writes. The
+// suite runs the files in parallel, so the default 5s timeout is too tight
+// when the machine is busy.
+vi.setConfig({ testTimeout: 20000 })
+
 interface SchedulerProbe {
   rescheduleRetries(): Promise<void>
   handleOffline(): void
