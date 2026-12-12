@@ -1,3 +1,0 @@
-# test goM flow
-
-throwaway
