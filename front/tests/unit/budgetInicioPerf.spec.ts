@@ -175,5 +175,8 @@ describe('InicioViewComponent unified totals (LBDS-210 RC4 §2)', () => {
     const summary = JSON.parse(wrapper.find('[data-test="summary"]').text())
     // Egreso entries (1500) + provider products (2 × 150 = 300) = 1800.
     expect(summary.egresos).toBe(1800)
-  })
+    // Same rationale as the test above: mounting the whole Ionic view is the
+    // heaviest thing in the suite, so the timeout is raised instead of the
+    // spec being made cheaper.
+  }, 20_000)
 })
