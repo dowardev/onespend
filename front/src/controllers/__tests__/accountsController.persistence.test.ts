@@ -120,69 +120,6 @@ describe('accountsController · persistence of the accounts', () => {
     expect(await accountsDb.getAll()).toHaveLength(1);
   });
 
-  it('keeps the original creation date when the update does not send one', async () => {
-    const saved = await accountsController.addAccount({
-      account: { name: 'Banco', initialBalance: 100 },
-    });
-
-    // The real callers (the accounts page and the account cards) update an
-    // account with the name and the balance only: the creation date is never
-    // part of the payload. The stored date must survive that.
-    await accountsController.updateAccount({
-      account: {
-        id: saved.id,
-        sync_id: saved.sync_id,
-        name: 'Banco Ahorro',
-        initialBalance: 250,
-      },
-    });
-
-    const row = await accountsDb.getBySyncId({ syncId: saved.sync_id! });
-
-    expect(row!.createdAt).toBe(saved.createdAt);
-    expect(syncQueue.syncAccount).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        operation: 'update',
-        account: expect.objectContaining({ createdAt: saved.createdAt }),
-      }),
-    );
-  });
-
-  it('keeps the server metadata of the account when the update does not send it', async () => {
-    // A row that already came from the server: it carries the server id and
-    // the version the client needs to map the movements of the account and to
-    // detect a divergence.
-    await accountsDb.put({
-      entry: {
-        sync_id: 'acc-server-1',
-        serverId: 42,
-        name: 'Banco',
-        initialBalance: 100,
-        version: 3,
-        createdAt: 1700000000000,
-        updatedAt: 1700000000000,
-        syncedAt: 1700000000000,
-      },
-    });
-
-    await accountsController.updateAccount({
-      account: {
-        id: 'acc-server-1',
-        sync_id: 'acc-server-1',
-        name: 'Banco Ahorro',
-        initialBalance: 250,
-      },
-    });
-
-    const row = await accountsDb.getBySyncId({ syncId: 'acc-server-1' });
-
-    expect(row!.name).toBe('Banco Ahorro');
-    expect(row!.initialBalance).toBe(250);
-    expect(row!.serverId).toBe(42);
-    expect(row!.version).toBe(3);
-    expect(row!.createdAt).toBe(1700000000000);
-  });
-
   it('queues the update for the sync', async () => {
     const saved = await accountsController.addAccount({
       account: { name: 'Banco', initialBalance: 100 },

@@ -18,7 +18,6 @@ SPDX-License-Identifier: AGPL-3.0-only
 ### Fixed
 - **`.github/workflows/ci.yml`**: the lint and unit test jobs (`backend_lint`, `frontend_lint`, `backend_test`, `frontend_test`) only ran on release tags, so a pull request could be merged with a lint error or a failing unit test and the failure only showed up on the release. They now run on every pull request as well, and they are part of the required status checks.
 - **`.github/workflows/ci.yml`**: the deploy key preflight no longer reports every failure as "the deploy key is not authorized". The check moved to `.github/scripts/ssh-preflight.sh` and it tells apart a rejected key, a stale host key and an unreachable server, because each one needs a different fix; an unreachable server is now retried three times instead of failing the release on the first timeout. The script has its own test (`.github/scripts/ssh-preflight.test.sh`), run by the `workflow_scripts` job on every workflow run, pull requests and releases.
-- Editing an account no longer erases its creation date. The account update kept only the fields the screen sent, so every change of a name or a balance emptied the creation date and dropped the link with the server. The saved account now keeps its original creation date and its sync identity, so the age of the account, the ordering by creation date and the movements tied to that account stay correct (GitHub #39).
 
 ## [v0.82.0] - 2026-11-28
 
