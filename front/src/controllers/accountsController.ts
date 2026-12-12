@@ -111,12 +111,28 @@ class AccountsController {
     const { account } = params;
     if (account.id == null) throw new Error('Account must have id to be updated');
 
+    const sync_id = account.sync_id || String(account.id);
+
+    // The creation date belongs to the stored row, not to the caller: the
+    // callers update an account with the name and the balance only, so a
+    // payload without createdAt would erase the original date. The value of
+    // the caller is only the fallback for a row that is not stored yet.
+    const stored = await accountsDb.getBySyncId({ syncId: sync_id });
+    const createdAt = stored?.createdAt ?? account.createdAt;
+
+    // The same rule for the metadata the server owns: the Dexie put replaces
+    // the whole row, so a field the caller omits is wiped from the stored
+    // row. Losing the server id breaks the mapping of the movements of that
+    // account (resolveAccountId returns null and the entry loses its
+    // account), and losing the version fakes a divergence against the
+    // server. The caller can still send its own server id when it has one.
     const row: AccountRow = {
-      sync_id: account.sync_id || String(account.id),
-      serverId: account.serverId ?? null,
+      ...stored,
+      sync_id,
+      serverId: account.serverId ?? stored?.serverId ?? null,
       name: String(account.name),
       initialBalance: Number(account.initialBalance) || 0,
-      createdAt: account.createdAt,
+      createdAt,
       updatedAt: Date.now(),
     };
 

@@ -10,6 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - The 0.82.0 build can now be published on F-Droid: the recipe carries the build block for versionCode 8200, the release notes were trimmed to the 500 characters the F-Droid metadata spec allows, and the block is submitted upstream so the build is published with those trimmed notes.
 
+### Fixed
+- `front/src/controllers/accountsController.ts`: `updateAccount` reads the stored row before writing it, so an account update no longer wipes the fields the caller did not send. The creation date is kept from the stored row (the caller value is only the fallback for a row that is not stored yet) and the server-owned metadata (`serverId`, `version`, `status`, `syncedAt`) survives the write. Before, every edit of an account from the accounts page or the account cards erased its creation date and its server id, which left the movements of that account without an account reference (`resolveAccountId` returned `null`) and the local revision out of sync with the server (GitHub #39).
+
 ## [v0.82.0] - 2026-11-28
 
 ### Added
