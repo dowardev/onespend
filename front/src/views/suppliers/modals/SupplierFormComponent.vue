@@ -175,6 +175,7 @@ import {
   toastController,
 } from '@ionic/vue';
 import { useLocale } from '@/composables/useLocale';
+import { mergeProductMetadata } from '@/utils/supplierProducts';
 import { reactive, ref, computed, watch, onBeforeUnmount, toRaw } from 'vue';
 import { addOutline, closeOutline, saveOutline, searchOutline, trashOutline } from 'ionicons/icons';
 import { useVuelidate } from '@vuelidate/core';
@@ -190,6 +191,13 @@ export interface SupplierFormProduct {
   price: number;
   imageBase64?: string | null;
   imageUrl?: string | null;
+  // The identity of the stored product travels with the edit: without it the
+  // sync id and the server metadata of that product are wiped from the
+  // stored row when the supplier is saved.
+  sync_id?: string;
+  serverId?: number | null;
+  supplierId?: string;
+  status?: string;
 }
 
 export interface SupplierFormPayload {
@@ -207,7 +215,7 @@ const emit = defineEmits<{
   (e: 'dismiss'): void;
 }>();
 
-type Product = { name: string; price: number; imageBase64?: string | null; imageUrl?: string | null };
+type Product = SupplierFormProduct;
 
 const form = reactive({ name: '', products: [] as Product[] });
 const rules = computed(() => ({
@@ -414,7 +422,13 @@ function addProduct() {
   };
 
   if (editingIndex.value != null && form.products[editingIndex.value]) {
-    form.products.splice(editingIndex.value, 1, productData);
+    // The edited product keeps its identity: the new object only carries the
+    // name, the price and the image, so a plain replacement would wipe the
+    // sync id and the server metadata of that product from the stored row.
+    const existing = form.products[editingIndex.value];
+    const edited = mergeProductMetadata({ base: existing, next: productData });
+
+    form.products.splice(editingIndex.value, 1, edited);
   } else {
     form.products.push(productData);
   }
