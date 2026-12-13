@@ -9,6 +9,7 @@ import { syncQueue } from '@/services/syncQueue';
 import type { Product } from './supplierProductsController';
 import type { SupplierRow } from '@/db/types';
 import { generateSyncId } from '@/utils/generateSyncId';
+import { mergeProductMetadata } from '@/utils/supplierProducts';
 
 export type Supplier = {
   id?: string | number;
@@ -167,10 +168,33 @@ class SuppliersController {
 
       const clean = safeClone(s) as Supplier;
 
+      // The stored row owns the metadata that the server and the audit own:
+      // the screen sends the name and the products of the supplier and
+      // nothing else, and the Dexie put replaces the whole row, so every
+      // field the caller omits is wiped from the stored row (the same class
+      // of defect as the accounts, #39).
+      const stored = await suppliersDb.getBySyncId({ syncId: s.sync_id });
+
+      const storedProducts = stored?.products ?? [];
+      const products = (clean.products ?? []).map((product) => {
+        // The identity of a product travels with the edit: when the caller
+        // carries the sync id, the stored product is the base of the merge
+        // and the server metadata of that product survives the write.
+        const base = product.sync_id
+          ? storedProducts.find((storedProduct) => storedProduct.sync_id === product.sync_id)
+          : undefined;
+
+        return mergeProductMetadata({ base, next: product });
+      });
+
       const entry: Supplier = {
-        ...clean,
+        ...stored,
         id: s.id,
         sync_id: s.sync_id,
+        serverId: s.serverId ?? stored?.serverId ?? null,
+        name: clean.name,
+        products,
+        createdAt: stored?.createdAt ?? clean.createdAt,
         updatedAt: Date.now(),
       };
 
