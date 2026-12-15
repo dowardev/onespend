@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "bb33b0b8ce809d2f8bc94497b9577071",
+    "content-hash": "264684fd4591edb829522d2d40577a88",
     "packages": [
         {
             "name": "brick/math",
@@ -379,21 +379,21 @@
         },
         {
             "name": "dowardev/sso-server",
-            "version": "0.1.1",
+            "version": "0.2.1",
             "dist": {
                 "type": "path",
                 "url": "../../sso/packages/sso-server",
-                "reference": "a2d09029bfeb53e40f51230be6389a5e3a523d43"
+                "reference": "aec0614817309ac614757fa7aecdc7e4ec27a0aa"
             },
             "require": {
                 "laravel/framework": "^11.0 || ^12.0 || ^13.0",
                 "lcobucci/clock": "^3.2",
                 "lcobucci/jwt": "^5.0",
-                "php": "^8.2"
+                "php": "^8.3"
             },
             "require-dev": {
-                "laravel/pint": "^1.30",
-                "orchestra/testbench": "^9.0",
+                "laravel/pint": "^1.32.2",
+                "orchestra/testbench": "^10.0",
                 "phpunit/phpunit": "^11.0"
             },
             "type": "library",
@@ -8591,8 +8591,8 @@
     "prefer-stable": true,
     "prefer-lowest": false,
     "platform": {
-        "php": "^8.2"
+        "php": "^8.3"
     },
     "platform-dev": {},
-    "plugin-api-version": "2.9.0"
+    "plugin-api-version": "2.11.0"
 }
