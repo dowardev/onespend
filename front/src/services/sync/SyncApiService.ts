@@ -5,6 +5,7 @@
 import { getToken } from '../tokenStorage';
 import { fetchWithTimeout } from '@/utils/fetchWithTimeout';
 import { resolveApiBaseUrl } from './syncConfig';
+import { getDeviceId } from './deviceId';
 
 // LBDS-289: the API URL is no longer a build-time constant. Every method
 // reads it through `resolveApiBaseUrl()` so the user's Settings choice
@@ -90,6 +91,9 @@ export class SyncApiService {
     const { data, timeoutMs = 30000, async = false } = params;
     const apiBaseUrl = await requireApiBaseUrl();
     const headers = await this.getAuthHeaders();
+    // GitHub #58: the push says which installation it comes from, so the
+    // server keeps a merge base per device instead of one shared base.
+    const deviceId = await getDeviceId();
     if (async) {
       (headers as Record<string, string>)['X-Async-Merge'] = 'true';
     }
@@ -100,7 +104,7 @@ export class SyncApiService {
         options: {
           method: 'POST',
           headers,
-          body: JSON.stringify({ data }),
+          body: JSON.stringify({ data, device_id: deviceId }),
         },
         timeoutMs,
         signal: this.activeAbortController.signal,
@@ -114,12 +118,15 @@ export class SyncApiService {
     const { body, timeoutMs = 15000 } = params;
     const apiBaseUrl = await requireApiBaseUrl();
     const headers = await this.getAuthHeaders();
+    // GitHub #58: the conflict belongs to the device that pushed it, so the
+    // resolution has to name that device.
+    const deviceId = await getDeviceId();
     return this.request({
       url: `${apiBaseUrl}/api/sync/resolve-conflict`,
       options: {
         method: 'POST',
         headers,
-        body: JSON.stringify(body),
+        body: JSON.stringify({ ...body, device_id: deviceId }),
       },
       timeoutMs,
     });
@@ -178,12 +185,14 @@ export class SyncApiService {
     const { resolutions, timeoutMs = 30000 } = params;
     const apiBaseUrl = await requireApiBaseUrl();
     const headers = await this.getAuthHeaders();
+    // GitHub #58: the resolution applies to the conflicts of this device.
+    const deviceId = await getDeviceId();
     return this.request({
       url: `${apiBaseUrl}/api/sync/resolve-conflicts-batch`,
       options: {
         method: 'POST',
         headers,
-        body: JSON.stringify({ resolutions }),
+        body: JSON.stringify({ resolutions, device_id: deviceId }),
       },
       timeoutMs,
     });
@@ -193,8 +202,11 @@ export class SyncApiService {
     const { entityType, timeoutMs = 15000 } = params;
     const apiBaseUrl = await requireApiBaseUrl();
     const headers = await this.getAuthHeaders();
+    // GitHub #58: the conflicts of this device.
+    const deviceId = await getDeviceId();
     const searchParams = new URLSearchParams();
     if (entityType) searchParams.set('entity_type', entityType);
+    searchParams.set('device_id', deviceId);
     const queryString = searchParams.toString();
     const url = queryString
       ? `${apiBaseUrl}/api/sync/active-conflicts?${queryString}`
@@ -210,8 +222,13 @@ export class SyncApiService {
     const { timeoutMs = 15000 } = params;
     const apiBaseUrl = await requireApiBaseUrl();
     const headers = await this.getAuthHeaders();
+    // GitHub #58: the resolved conflicts of this device.
+    const deviceId = await getDeviceId();
+    const searchParams = new URLSearchParams();
+    searchParams.set('device_id', deviceId);
+    const queryString = searchParams.toString();
     return this.request({
-      url: `${apiBaseUrl}/api/sync/conflicts`,
+      url: `${apiBaseUrl}/api/sync/conflicts?${queryString}`,
       options: { method: 'GET', headers },
       timeoutMs,
     });

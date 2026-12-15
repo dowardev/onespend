@@ -17,6 +17,7 @@ class MergeJob extends Model
         'results',
         'error_message',
         'completed_at',
+        'device_id',
     ];
 
     protected $casts = [

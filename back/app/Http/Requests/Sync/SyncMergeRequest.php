@@ -19,6 +19,9 @@ class SyncMergeRequest extends FormRequest
     {
         return [
             'data' => 'required|array',
+            // GitHub #58: the installation the push comes from. It scopes the
+            // merge base the server stores for that installation.
+            'device_id' => 'sometimes|string|max:64',
             'data.account' => 'sometimes|array|max:100',
             'data.supplier' => 'sometimes|array|max:100',
             'data.supplier_product' => 'sometimes|array|max:100',

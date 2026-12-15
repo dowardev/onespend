@@ -457,7 +457,7 @@ class SyncController extends Controller
         return md5($entityType.($item['sync_id'] ?? '').json_encode($fields));
     }
 
-    private function filterDuplicateChanges(array $data, int $userId): array
+    private function filterDuplicateChanges(array $data, int $userId, string $deviceId = ''): array
     {
         $hashes = [];
         foreach ($data as $entityType => $items) {
@@ -471,7 +471,11 @@ class SyncController extends Controller
             return ['data' => $data, 'skipped' => []];
         }
 
+        // GitHub #58: the dedup window is per device. The hash belongs to the
+        // push of a device, so the same content pushed by another device is
+        // not a duplicate of this one.
         $recent = SyncMetadata::where('user_id', $userId)
+            ->where('device_id', $deviceId)
             ->whereIn('dedup_hash', $hashes)
             ->where('created_at', '>=', now()->subMinutes(5))
             ->pluck('dedup_hash')
@@ -517,12 +521,18 @@ class SyncController extends Controller
         $startTime = microtime(true);
         $user = $request->user();
 
+        // GitHub #58: the merge base is stored per device, so the push has to
+        // say which installation it comes from. A push without a device id
+        // (a legacy client) keeps the shared base it always used.
+        $deviceId = (string) $request->input('device_id', '');
+
         if ($request->header('X-Async-Merge') === 'true') {
             $data = $request->input('data');
             $mergeJob = MergeJob::create([
                 'user_id' => $user->id,
                 'status' => 'queued',
                 'data' => $data,
+                'device_id' => $deviceId,
             ]);
 
             SyncMergeJob::dispatch($mergeJob);
@@ -548,7 +558,7 @@ class SyncController extends Controller
                 ], 409);
             }
 
-            $dedup = $this->filterDuplicateChanges($request->input('data'), $user->id);
+            $dedup = $this->filterDuplicateChanges($request->input('data'), $user->id, $deviceId);
             $data = $dedup['data'];
             $dedupSkipped = $dedup['skipped'];
 
@@ -563,7 +573,7 @@ class SyncController extends Controller
             }
 
             try {
-                $results = $this->orchestrator->merge($data, $user->id);
+                $results = $this->orchestrator->merge($data, $user->id, $deviceId);
 
                 $results['skipped'] = array_merge($results['skipped'] ?? [], $dedupSkipped);
             } catch (\Exception $e) {
@@ -582,6 +592,7 @@ class SyncController extends Controller
                         $syncMeta = SyncMetadata::where('entity_type', $entityType)
                             ->where('entity_id', $syncId)
                             ->where('user_id', $user->id)
+                            ->where('device_id', $deviceId)
                             ->where('sync_status', 'synced')
                             ->latest()
                             ->first();
@@ -589,6 +600,7 @@ class SyncController extends Controller
                             app(SyncMetadataRepository::class)->updateDedupHash(
                                 $entityType, $syncId, $user->id,
                                 $this->computeDedupHash($entityType, $item),
+                                $deviceId,
                             );
                         }
                     }
@@ -959,8 +971,11 @@ class SyncController extends Controller
         $startTime = microtime(true);
         $user = $request->user();
         $entityType = $request->input('entity_type');
+        // GitHub #58: the conflicts belong to the device that pushed them.
+        $deviceId = (string) $request->input('device_id', '');
 
         $query = SyncMetadata::forUser($user->id)
+            ->forDeviceOrLegacy($deviceId)
             ->conflicted()
             ->orderBy('updated_at', 'desc');
 
@@ -982,6 +997,7 @@ class SyncController extends Controller
     {
         $startTime = microtime(true);
         $conflicts = SyncMetadata::forUser($request->user()->id)
+            ->forDeviceOrLegacy((string) $request->input('device_id', ''))
             ->resolved()
             ->orderBy('updated_at', 'desc')
             ->limit(50)
@@ -1000,10 +1016,10 @@ class SyncController extends Controller
         $entityId = $request->input('entity_id');
         $resolution = $request->input('resolution', 'server'); // 'server' or 'client'
         $clientData = $request->input('client_data');
+        // GitHub #58: the conflict belongs to the device that pushed it.
+        $deviceId = (string) $request->input('device_id', '');
 
-        $syncMeta = SyncMetadata::forUser($user->id)
-            ->byEntity($entityType, $entityId)
-            ->first();
+        $syncMeta = $this->findConflictMetadata($user->id, $entityType, $entityId, $deviceId);
 
         if (! $syncMeta) {
             $this->recordSyncMetrics('resolveConflict', $startTime, 'not_found');
@@ -1026,7 +1042,7 @@ class SyncController extends Controller
 
         // CAS atómico: only succeeds if sync_status is still 'conflict'
         $affected = app(SyncMetadataRepository::class)->markResolved(
-            [$entityId], $user->id, json_encode($resolutionPayload)
+            [$entityId], $user->id, json_encode($resolutionPayload), $deviceId
         );
 
         if ($affected === 0) {
@@ -1090,6 +1106,8 @@ class SyncController extends Controller
         $errors = [];
         $processed = 0;
         $entities = [];
+        // GitHub #58: the conflicts belong to the device that pushed them.
+        $deviceId = (string) $request->input('device_id', '');
 
         foreach ($resolutions as $index => $res) {
             try {
@@ -1098,9 +1116,7 @@ class SyncController extends Controller
                 $resolution = $res['resolution'] ?? 'server';
                 $clientData = $res['client_data'] ?? null;
 
-                $syncMeta = SyncMetadata::forUser($user->id)
-                    ->byEntity($entityType, $entityId)
-                    ->first();
+                $syncMeta = $this->findConflictMetadata($user->id, $entityType, $entityId, $deviceId);
 
                 if (! $syncMeta) {
                     $errors[] = ['index' => $index, 'entity_type' => $entityType, 'entity_id' => $entityId, 'error' => 'Conflict not found'];
@@ -1120,7 +1136,7 @@ class SyncController extends Controller
 
                 // CAS atómico per item
                 $affected = app(SyncMetadataRepository::class)->markResolved(
-                    [$entityId], $user->id, json_encode($resolutionPayload)
+                    [$entityId], $user->id, json_encode($resolutionPayload), $deviceId
                 );
 
                 if ($affected === 0) {
@@ -1172,6 +1188,38 @@ class SyncController extends Controller
             'errors' => $errors,
             'entities' => $entities,
         ]);
+    }
+
+    /**
+     * GitHub #58: a conflict created before the device id existed lives under
+     * the legacy empty device id. When the device has no row of its own, the
+     * legacy row is adopted by this device so an upgrade never strands a
+     * conflict that was already open.
+     */
+    private function findConflictMetadata(int $userId, string $entityType, string $entityId, string $deviceId): ?SyncMetadata
+    {
+        $syncMeta = SyncMetadata::forUser($userId)
+            ->byEntity($entityType, $entityId)
+            ->forDevice($deviceId)
+            ->first();
+
+        if ($syncMeta || $deviceId === '') {
+            return $syncMeta;
+        }
+
+        $legacyMeta = SyncMetadata::forUser($userId)
+            ->byEntity($entityType, $entityId)
+            ->where('device_id', '')
+            ->first();
+
+        if (! $legacyMeta) {
+            return null;
+        }
+
+        $legacyMeta->device_id = $deviceId;
+        $legacyMeta->save();
+
+        return $legacyMeta;
     }
 
     private function formatItem(string $entityType, $item, array $supplierProductsCache = []): array

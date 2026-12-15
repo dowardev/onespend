@@ -25,7 +25,7 @@ class SyncMergeJob implements ShouldQueue
 
         try {
             $data = $this->mergeJob->data;
-            $results = $orchestrator->merge($data, $this->mergeJob->user_id);
+            $results = $orchestrator->merge($data, $this->mergeJob->user_id, (string) ($this->mergeJob->device_id ?? ''));
 
             foreach ($results['updated'] ?? [] as $entityType => &$items) {
                 foreach ($items as &$item) {

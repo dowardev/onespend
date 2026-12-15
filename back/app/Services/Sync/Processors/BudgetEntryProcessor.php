@@ -83,10 +83,10 @@ class BudgetEntryProcessor extends AbstractEntityProcessor
         $this->syncEntryGroups($updated, $userId);
     }
 
-    public function create(array $items, int $userId): array
+    public function create(array $items, int $userId, string $deviceId = ''): array
     {
         $this->pendingCreateItems = $items;
-        $result = parent::create($items, $userId);
+        $result = parent::create($items, $userId, $deviceId);
         $this->pendingCreateItems = [];
 
         return $result;

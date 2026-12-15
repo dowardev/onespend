@@ -71,6 +71,7 @@ class ConflictDetector
         SyncProcessorInterface $processor,
         array $items,
         int $userId,
+        string $deviceId = '',
     ): array {
         $conflicts = [];
         $modelClass = $processor->getModelClass();
@@ -93,8 +94,12 @@ class ConflictDetector
 
         $dateColumns = $this->dateColumnsFor($modelClass);
 
+        // GitHub #58: the merge base is stored per device, so only the base
+        // the pushing device relies on is read. The base of another device is
+        // the ancestor of that device, not of this one.
         $baseDataRecords = SyncMetadata::forUser($userId)
             ->byEntityType($processor->getEntityType())
+            ->forDevice($deviceId)
             ->where('sync_status', '!=', 'resolved')
             ->whereIn('entity_id', $syncIds)
             ->get()
@@ -134,6 +139,21 @@ class ConflictDetector
 
             $syncMeta = $baseDataRecords->get($syncId);
             $baseData = $syncMeta?->base_data ?? [];
+
+            // GitHub #58: a device that never pushed this row has no merge
+            // base of its own. The version the client carries is the server
+            // version it last saw, so it tells whether the client copy is
+            // current (the server row is then its base) or stale (the
+            // client would revert a change it never saw, and the push is
+            // reported as a conflict instead).
+            if (empty($baseData)) {
+                $clientVersion = (int) ($item['version'] ?? 0);
+                $serverVersion = (int) ($serverItem->version ?? 0);
+
+                if ($clientVersion > 0 && $clientVersion === $serverVersion) {
+                    $baseData = $serverFiltered + ['_version' => $serverVersion];
+                }
+            }
 
             // GitLab #15: a row with a higher version than the base was
             // written after the base was taken, so a field the base does not
