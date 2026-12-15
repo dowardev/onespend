@@ -84,7 +84,7 @@ SSO_CLIENT_SECRET=<the secret of the client in the SSO>
 
 Without `SSO_CLIENT_SECRET` every role resolution fails with
 `SsoConfigurationException` — a deployment fault, reported as such and not
-masked by a warm cache.
+masked by a warm cache. The backend also checks the credential at boot (outside `local` and `testing`): it does not serve traffic without it, so the rollout is gated on the SSO registration.
 
 The package requires **PHP 8.3 or newer**, so `back/composer.json` declares
 `"php": "^8.3"` and `DEPLOY.md` states the new minimum. CI and the pinned
