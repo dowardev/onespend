@@ -24,7 +24,7 @@ class SupplierProcessor extends AbstractEntityProcessor
         return 'supplier';
     }
 
-    public function create(array $items, int $userId): array
+    public function create(array $items, int $userId, string $deviceId = ''): array
     {
         if (empty($items)) {
             return [];
@@ -85,7 +85,7 @@ class SupplierProcessor extends AbstractEntityProcessor
                     // GitLab #15: the ack carries the row's version.
                     $result[] = ['sync_id' => $record->sync_id, 'id' => $record->id, 'version' => 1];
                     if (isset($productsToCreate[$record->sync_id])) {
-                        $this->createSupplierProducts($record->sync_id, $record->id, $productsToCreate[$record->sync_id], $userId);
+                        $this->createSupplierProducts($record->sync_id, $record->id, $productsToCreate[$record->sync_id], $userId, $deviceId);
                     }
                 }
 
@@ -95,7 +95,7 @@ class SupplierProcessor extends AbstractEntityProcessor
                 // persisted, not the payload that was sent (a value the write
                 // transforms, a default the database filled in).
                 [$fieldHashes, $baseDataMap] = $this->mergeBaseForPersistedRows(Supplier::class, $syncIds, $userId);
-                $this->bulkUpdateSyncMetadata($syncIds, 'synced', $userId, [], $fieldHashes, $baseDataMap);
+                $this->bulkUpdateSyncMetadata($syncIds, 'synced', $userId, [], $fieldHashes, $baseDataMap, null, $deviceId);
                 DB::commit();
             } catch (\Exception $e) {
                 DB::rollBack();
@@ -106,7 +106,7 @@ class SupplierProcessor extends AbstractEntityProcessor
         return $result;
     }
 
-    public function update(array $items, int $userId, array|Collection $existingMap = []): array
+    public function update(array $items, int $userId, array|Collection $existingMap = [], string $deviceId = ''): array
     {
         if (empty($items)) {
             return [];
@@ -176,7 +176,7 @@ class SupplierProcessor extends AbstractEntityProcessor
 
             if (! empty($productsBySyncId)) {
                 foreach ($productsBySyncId as $syncId => $products) {
-                    $this->updateSupplierProducts($syncId, 0, $products, $userId);
+                    $this->updateSupplierProducts($syncId, 0, $products, $userId, $deviceId);
                 }
             }
 
@@ -195,7 +195,7 @@ class SupplierProcessor extends AbstractEntityProcessor
                 // GitLab #19: the base has to describe the row as it was
                 // persisted, not the payload that was sent.
                 [$fieldHashes, $baseDataMap] = $this->mergeBaseForPersistedRows(Supplier::class, $syncIds, $userId);
-                $this->bulkUpdateSyncMetadata($syncIds, 'synced', $userId, [], $fieldHashes, $baseDataMap);
+                $this->bulkUpdateSyncMetadata($syncIds, 'synced', $userId, [], $fieldHashes, $baseDataMap, null, $deviceId);
             }
 
             DB::commit();
@@ -214,7 +214,7 @@ class SupplierProcessor extends AbstractEntityProcessor
         return $result;
     }
 
-    private function createSupplierProducts(string $supplierSyncId, int $supplierId, array $products, int $userId): void
+    private function createSupplierProducts(string $supplierSyncId, int $supplierId, array $products, int $userId, string $deviceId = ''): void
     {
         $now = now();
         $insertData = [];
@@ -242,11 +242,11 @@ class SupplierProcessor extends AbstractEntityProcessor
 
             // GitLab #19: write the merge base of the persisted rows.
             [$fieldHashes, $baseDataMap] = $this->mergeBaseForPersistedRows(SupplierProduct::class, $productSyncIds, $userId);
-            $this->bulkUpdateSyncMetadata($productSyncIds, 'synced', $userId, [], $fieldHashes, $baseDataMap, 'supplier_product');
+            $this->bulkUpdateSyncMetadata($productSyncIds, 'synced', $userId, [], $fieldHashes, $baseDataMap, 'supplier_product', $deviceId);
         }
     }
 
-    private function updateSupplierProducts(string $supplierSyncId, int $supplierId, array $products, int $userId): void
+    private function updateSupplierProducts(string $supplierSyncId, int $supplierId, array $products, int $userId, string $deviceId = ''): void
     {
         $now = now();
         $productSyncIds = [];
@@ -312,7 +312,7 @@ class SupplierProcessor extends AbstractEntityProcessor
         // inserted and the ones updated).
         if (! empty($productSyncIds)) {
             [$fieldHashes, $baseDataMap] = $this->mergeBaseForPersistedRows(SupplierProduct::class, $productSyncIds, $userId);
-            $this->bulkUpdateSyncMetadata($productSyncIds, 'synced', $userId, [], $fieldHashes, $baseDataMap, 'supplier_product');
+            $this->bulkUpdateSyncMetadata($productSyncIds, 'synced', $userId, [], $fieldHashes, $baseDataMap, 'supplier_product', $deviceId);
         }
     }
 }

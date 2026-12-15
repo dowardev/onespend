@@ -99,7 +99,7 @@ abstract class AbstractEntityProcessor implements SyncProcessorInterface
         return $this->getModel();
     }
 
-    public function create(array $items, int $userId): array
+    public function create(array $items, int $userId, string $deviceId = ''): array
     {
         if (empty($items)) {
             return [];
@@ -109,14 +109,14 @@ abstract class AbstractEntityProcessor implements SyncProcessorInterface
         $chunks = array_chunk($items, static::BATCH_SIZE);
 
         foreach ($chunks as $chunk) {
-            $chunkResult = $this->createBatch($chunk, $userId);
+            $chunkResult = $this->createBatch($chunk, $userId, $deviceId);
             $result = array_merge($result, $chunkResult);
         }
 
         return $result;
     }
 
-    private function createBatch(array $items, int $userId): array
+    private function createBatch(array $items, int $userId, string $deviceId = ''): array
     {
         $now = now();
         $insertData = [];
@@ -181,7 +181,7 @@ abstract class AbstractEntityProcessor implements SyncProcessorInterface
                 $baseDataMap[$sid] = $fillableOnly + ['_version' => 1];
             }
 
-            $this->bulkUpdateSyncMetadata($syncIds, 'synced', $userId, [], $fieldHashes, $baseDataMap);
+            $this->bulkUpdateSyncMetadata($syncIds, 'synced', $userId, [], $fieldHashes, $baseDataMap, null, $deviceId);
             $this->postprocessCreate($result, $userId);
 
             DB::commit();
@@ -196,7 +196,7 @@ abstract class AbstractEntityProcessor implements SyncProcessorInterface
         }
     }
 
-    public function update(array $items, int $userId, array|Collection $existingMap = []): array
+    public function update(array $items, int $userId, array|Collection $existingMap = [], string $deviceId = ''): array
     {
         if (empty($items)) {
             return [];
@@ -206,14 +206,14 @@ abstract class AbstractEntityProcessor implements SyncProcessorInterface
         $chunks = array_chunk($items, static::BATCH_SIZE);
 
         foreach ($chunks as $chunk) {
-            $chunkResult = $this->updateBatch($chunk, $userId, $existingMap);
+            $chunkResult = $this->updateBatch($chunk, $userId, $existingMap, $deviceId);
             $result = array_merge($result, $chunkResult);
         }
 
         return $result;
     }
 
-    private function updateBatch(array $items, int $userId, array|Collection $existingMap = []): array
+    private function updateBatch(array $items, int $userId, array|Collection $existingMap = [], string $deviceId = ''): array
     {
         $modelClass = $this->getModel();
         $updated = [];
@@ -280,7 +280,7 @@ abstract class AbstractEntityProcessor implements SyncProcessorInterface
                         $baseDataMap[$sid] = $fillableData + ['_version' => (int) ($versions[$sid] ?? 0)];
                     }
                 }
-                $this->bulkUpdateSyncMetadata($syncIds, 'synced', $userId, [], $fieldHashes, $baseDataMap);
+                $this->bulkUpdateSyncMetadata($syncIds, 'synced', $userId, [], $fieldHashes, $baseDataMap, null, $deviceId);
             }
 
             $this->postprocessUpdate($updated, $userId);
@@ -426,7 +426,7 @@ abstract class AbstractEntityProcessor implements SyncProcessorInterface
         DB::update($sql, $bindings);
     }
 
-    public function delete(array $syncIds, int $userId): array
+    public function delete(array $syncIds, int $userId, string $deviceId = ''): array
     {
         if (empty($syncIds)) {
             return [];
@@ -452,7 +452,7 @@ abstract class AbstractEntityProcessor implements SyncProcessorInterface
                     ->where('user_id', $userId)
                     ->update($deleteData);
 
-                $this->bulkUpdateSyncMetadata($existing, 'deleted', $userId);
+                $this->bulkUpdateSyncMetadata($existing, 'deleted', $userId, [], [], [], null, $deviceId);
 
                 $deletedRows = array_map(fn ($syncId) => ['sync_id' => $syncId], $existing);
                 $this->postprocessDelete($deletedRows, $userId);
@@ -495,9 +495,9 @@ abstract class AbstractEntityProcessor implements SyncProcessorInterface
         return $this->conflictDetector->computeFieldHash($this, $data);
     }
 
-    public function detectConflicts(array $items, int $userId): array
+    public function detectConflicts(array $items, int $userId, string $deviceId = ''): array
     {
-        return $this->conflictDetector->detectConflicts($this, $items, $userId);
+        return $this->conflictDetector->detectConflicts($this, $items, $userId, $deviceId);
     }
 
     /**
@@ -506,17 +506,17 @@ abstract class AbstractEntityProcessor implements SyncProcessorInterface
      * example) has to store their metadata under their own entity name, or
      * the conflict detector will not find their merge base.
      */
-    protected function bulkUpdateSyncMetadata(array $syncIds, string $status, int $userId, array $conflictDataMap = [], array $fieldHashes = [], array $baseDataMap = [], ?string $entityName = null): void
+    protected function bulkUpdateSyncMetadata(array $syncIds, string $status, int $userId, array $conflictDataMap = [], array $fieldHashes = [], array $baseDataMap = [], ?string $entityName = null, string $deviceId = ''): void
     {
         $entityName = $entityName ?? $this->getEntityName();
 
         if ($status === 'deleted') {
-            $this->syncMetadataRepo->markSynced($entityName, $syncIds, $userId, [], [], 'deleted');
+            $this->syncMetadataRepo->markSynced($entityName, $syncIds, $userId, [], [], 'deleted', $deviceId);
 
             return;
         }
 
-        $this->syncMetadataRepo->markSynced($entityName, $syncIds, $userId, $fieldHashes, $baseDataMap, $status);
+        $this->syncMetadataRepo->markSynced($entityName, $syncIds, $userId, $fieldHashes, $baseDataMap, $status, $deviceId);
     }
 
     public function getCachedFillable(): array

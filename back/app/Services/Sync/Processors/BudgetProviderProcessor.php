@@ -37,7 +37,7 @@ class BudgetProviderProcessor extends AbstractEntityProcessor
         return $item;
     }
 
-    public function create(array $items, int $userId): array
+    public function create(array $items, int $userId, string $deviceId = ''): array
     {
         if (empty($items)) {
             return [];
@@ -87,7 +87,7 @@ class BudgetProviderProcessor extends AbstractEntityProcessor
             foreach ($created as $record) {
                 $result[] = ['sync_id' => $record->sync_id, 'id' => $record->id];
                 if (isset($productsToCreate[$record->sync_id])) {
-                    $this->upsertProviderProducts($record->sync_id, $record->id, $productsToCreate[$record->sync_id], $userId);
+                    $this->upsertProviderProducts($record->sync_id, $record->id, $productsToCreate[$record->sync_id], $userId, $deviceId);
                 }
             }
 
@@ -97,7 +97,7 @@ class BudgetProviderProcessor extends AbstractEntityProcessor
             // persisted, not the payload that was sent (a value the write
             // transforms, a default the database filled in).
             [$fieldHashes, $baseDataMap] = $this->mergeBaseForPersistedRows(BudgetProvider::class, $syncIds, $userId);
-            $this->bulkUpdateSyncMetadata($syncIds, 'synced', $userId, [], $fieldHashes, $baseDataMap);
+            $this->bulkUpdateSyncMetadata($syncIds, 'synced', $userId, [], $fieldHashes, $baseDataMap, null, $deviceId);
             DB::commit();
         } catch (\Exception $e) {
             DB::rollBack();
@@ -107,7 +107,7 @@ class BudgetProviderProcessor extends AbstractEntityProcessor
         return $result;
     }
 
-    public function update(array $items, int $userId, array|Collection $existingMap = []): array
+    public function update(array $items, int $userId, array|Collection $existingMap = [], string $deviceId = ''): array
     {
         if (empty($items)) {
             return [];
@@ -184,7 +184,7 @@ class BudgetProviderProcessor extends AbstractEntityProcessor
 
                 foreach ($productsBySyncId as $syncId => $products) {
                     if (isset($providers[$syncId])) {
-                        $this->upsertProviderProducts($syncId, $providers[$syncId]->id, $products, $userId);
+                        $this->upsertProviderProducts($syncId, $providers[$syncId]->id, $products, $userId, $deviceId);
                     }
                 }
             }
@@ -203,7 +203,7 @@ class BudgetProviderProcessor extends AbstractEntityProcessor
                 // GitLab #19: the base has to describe the row as it was
                 // persisted, not the payload that was sent.
                 [$fieldHashes, $baseDataMap] = $this->mergeBaseForPersistedRows(BudgetProvider::class, $syncIds, $userId);
-                $this->bulkUpdateSyncMetadata($syncIds, 'synced', $userId, [], $fieldHashes, $baseDataMap);
+                $this->bulkUpdateSyncMetadata($syncIds, 'synced', $userId, [], $fieldHashes, $baseDataMap, null, $deviceId);
             }
 
             DB::commit();
@@ -221,7 +221,7 @@ class BudgetProviderProcessor extends AbstractEntityProcessor
         return $updated;
     }
 
-    private function upsertProviderProducts(string $providerSyncId, int $providerId, array $products, int $userId): void
+    private function upsertProviderProducts(string $providerSyncId, int $providerId, array $products, int $userId, string $deviceId = ''): void
     {
         $now = now();
 
@@ -264,7 +264,7 @@ class BudgetProviderProcessor extends AbstractEntityProcessor
             );
             // GitLab #19: write the merge base of the persisted rows.
             [$fieldHashes, $baseDataMap] = $this->mergeBaseForPersistedRows(BudgetProviderProduct::class, $productSyncIds, $userId);
-            $this->bulkUpdateSyncMetadata($productSyncIds, 'synced', $userId, [], $fieldHashes, $baseDataMap, 'budget_provider_product');
+            $this->bulkUpdateSyncMetadata($productSyncIds, 'synced', $userId, [], $fieldHashes, $baseDataMap, 'budget_provider_product', $deviceId);
         }
     }
 }

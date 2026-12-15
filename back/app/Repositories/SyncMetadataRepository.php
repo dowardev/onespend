@@ -18,6 +18,7 @@ class SyncMetadataRepository
         array $fieldHashes = [],
         array $baseDataMap = [],
         string $status = 'synced',
+        string $deviceId = '',
     ): void {
         if (empty($syncIds)) {
             return;
@@ -34,6 +35,10 @@ class SyncMetadataRepository
                 'entity_type' => $entityType,
                 'entity_id' => $syncId,
                 'user_id' => $userId,
+                // GitHub #58: the merge base belongs to the device that
+                // pushed it, so the row is keyed by device as well. A device
+                // never overwrites the base of another device.
+                'device_id' => $deviceId,
                 'sync_status' => $status,
                 'last_synced_at' => $now,
                 'server_updated_at' => $now,
@@ -44,7 +49,7 @@ class SyncMetadataRepository
 
         SyncMetadata::upsert(
             $upsertData,
-            ['entity_type', 'entity_id', 'user_id'],
+            ['entity_type', 'entity_id', 'user_id', 'device_id'],
             ['sync_status', 'last_synced_at', 'server_updated_at', 'field_hash', 'base_data']
         );
     }
@@ -53,7 +58,8 @@ class SyncMetadataRepository
         string $entityType,
         string $syncId,
         int $userId,
-        array $conflictData
+        array $conflictData,
+        string $deviceId = '',
     ): void {
         $meta = new SyncMetadata;
         $meta->conflict_data = $conflictData;
@@ -64,17 +70,20 @@ class SyncMetadataRepository
                 'entity_type' => $entityType,
                 'entity_id' => $syncId,
                 'user_id' => $userId,
+                // GitHub #58: the conflict belongs to the device that pushed
+                // it, so it never replaces the merge base of another device.
+                'device_id' => $deviceId,
                 'sync_status' => 'conflict',
                 'last_synced_at' => now(),
                 'server_updated_at' => now(),
                 'conflict_data' => $serialized,
             ],
-            ['entity_type', 'entity_id', 'user_id'],
+            ['entity_type', 'entity_id', 'user_id', 'device_id'],
             ['sync_status', 'last_synced_at', 'server_updated_at', 'conflict_data']
         );
     }
 
-    public function markResolved(array $syncIds, int $userId, ?string $resolutionPayload = null): int
+    public function markResolved(array $syncIds, int $userId, ?string $resolutionPayload = null, string $deviceId = ''): int
     {
         if (empty($syncIds)) {
             return 0;
@@ -87,7 +96,10 @@ class SyncMetadataRepository
             $updateData['conflict_data'] = $resolutionPayload;
         }
 
+        // GitHub #58: the conflict is per device, so the resolution closes
+        // the conflict of the device that reported it.
         return SyncMetadata::forUser($userId)
+            ->forDevice($deviceId)
             ->where('sync_status', 'conflict')
             ->whereIn('entity_id', $syncIds)
             ->update($updateData);
@@ -97,11 +109,13 @@ class SyncMetadataRepository
         string $entityType,
         string $entityId,
         int $userId,
-        string $dedupHash
+        string $dedupHash,
+        string $deviceId = ''
     ): void {
         $meta = SyncMetadata::where('entity_type', $entityType)
             ->where('entity_id', $entityId)
             ->where('user_id', $userId)
+            ->where('device_id', $deviceId)
             ->firstOrNew();
 
         if (! $meta->exists) {
@@ -109,6 +123,7 @@ class SyncMetadataRepository
                 'entity_type' => $entityType,
                 'entity_id' => $entityId,
                 'user_id' => $userId,
+                'device_id' => $deviceId,
                 'dedup_hash' => $dedupHash,
             ]);
             $meta->save();

@@ -23,7 +23,7 @@ class RecurringRecordProductProcessor extends AbstractEntityProcessor
         return 'recurring_record_product';
     }
 
-    public function update(array $items, int $userId, array|Collection $existingMap = []): array
+    public function update(array $items, int $userId, array|Collection $existingMap = [], string $deviceId = ''): array
     {
         if (empty($items)) {
             return [];
@@ -79,7 +79,7 @@ class RecurringRecordProductProcessor extends AbstractEntityProcessor
             }
 
             if (! empty($syncIds)) {
-                $this->bulkUpdateSyncMetadata($syncIds, 'synced', $userId);
+                $this->bulkUpdateSyncMetadata($syncIds, 'synced', $userId, [], [], [], null, $deviceId);
             }
 
             $this->postprocessUpdate($updated, $userId);

@@ -23,6 +23,8 @@ class SyncResolveConflictRequest extends FormRequest
             'entity_id' => 'required|string|max:100',
             'resolution' => 'required|in:server,client',
             'client_data' => 'required_if:resolution,client|array',
+            // GitHub #58: the conflict belongs to the device that pushed it.
+            'device_id' => 'sometimes|string|max:64',
         ];
     }
 }

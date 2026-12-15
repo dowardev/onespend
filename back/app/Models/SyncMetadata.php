@@ -22,6 +22,7 @@ class SyncMetadata extends Model
         'base_data',
         'dedup_hash',
         'user_id',
+        'device_id',
     ];
 
     protected $casts = [
@@ -39,6 +40,11 @@ class SyncMetadata extends Model
     public function scopeForUser($query, $userId)
     {
         return $query->where('user_id', $userId);
+    }
+
+    public function scopeForDevice($query, string $deviceId)
+    {
+        return $query->where('device_id', $deviceId);
     }
 
     public function scopePending($query)

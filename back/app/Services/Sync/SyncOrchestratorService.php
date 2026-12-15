@@ -39,7 +39,7 @@ class SyncOrchestratorService
         return $this->processors[$entityType] ?? null;
     }
 
-    public function merge(array $data, int $userId): array
+    public function merge(array $data, int $userId, string $deviceId = ''): array
     {
         $results = [
             'created' => [],
@@ -88,7 +88,7 @@ class SyncOrchestratorService
             }
 
             try {
-                $entityResult = $this->processEntityType($entityType, $items, $processor, $userId);
+                $entityResult = $this->processEntityType($entityType, $items, $processor, $userId, $deviceId);
 
                 if (! empty($entityResult['created'])) {
                     $results['created'][$entityType] = $entityResult['created'];
@@ -131,7 +131,7 @@ class SyncOrchestratorService
             $processor = $this->processors[$entityType];
 
             try {
-                $entityResult = $this->processEntityType($entityType, $items, $processor, $userId);
+                $entityResult = $this->processEntityType($entityType, $items, $processor, $userId, $deviceId);
 
                 if (! empty($entityResult['created'])) {
                     $results['created'][$entityType] = $entityResult['created'];
@@ -166,6 +166,7 @@ class SyncOrchestratorService
         int $userId,
         $existingMap,
         array $conflicts,
+        string $deviceId = '',
     ): array {
         $created = [];
         $updated = [];
@@ -175,7 +176,7 @@ class SyncOrchestratorService
         foreach ($toCreate as $item) {
             $syncId = $item['id'] ?? ($item['sync_id'] ?? 'unknown');
             try {
-                foreach ($processor->create([$item], $userId) as $row) {
+                foreach ($processor->create([$item], $userId, $deviceId) as $row) {
                     $created[] = $row;
                 }
             } catch (\Exception $e) {
@@ -191,7 +192,7 @@ class SyncOrchestratorService
         foreach ($toUpdate as $item) {
             $syncId = $item['id'] ?? ($item['sync_id'] ?? 'unknown');
             try {
-                foreach ($processor->update([$item], $userId, $existingMap) as $row) {
+                foreach ($processor->update([$item], $userId, $existingMap, $deviceId) as $row) {
                     $updated[] = $row;
                 }
             } catch (\Exception $e) {
@@ -206,7 +207,7 @@ class SyncOrchestratorService
 
         foreach ($toDelete as $syncId) {
             try {
-                foreach ($processor->delete([$syncId], $userId) as $row) {
+                foreach ($processor->delete([$syncId], $userId, $deviceId) as $row) {
                     $deleted[] = $row;
                 }
             } catch (\Exception $e) {
@@ -233,6 +234,7 @@ class SyncOrchestratorService
         array $items,
         SyncProcessorInterface $processor,
         int $userId,
+        string $deviceId = '',
     ): array {
         $toCreate = [];
         $toUpdate = [];
@@ -246,8 +248,8 @@ class SyncOrchestratorService
             // UPDATE) and this transaction holds those locks until the write
             // commits, so a concurrent merge waits, re-reads the fresh row and
             // sees the divergence before it decides.
-            return DB::transaction(function () use ($entityType, $items, $processor, $userId, &$toCreate, &$toUpdate, &$toDelete, &$conflicts, &$existingMap) {
-                $result = $processor->detectConflicts($items, $userId);
+            return DB::transaction(function () use ($entityType, $items, $processor, $userId, $deviceId, &$toCreate, &$toUpdate, &$toDelete, &$conflicts, &$existingMap) {
+                $result = $processor->detectConflicts($items, $userId, $deviceId);
                 $conflicts = $result['conflicts'];
                 $existingMap = $result['existingMap'];
 
@@ -271,7 +273,7 @@ class SyncOrchestratorService
                                 break;
                             }
                         }
-                        $this->saveConflictMetadata($entityType, $syncId, $userId, $clientData, $conflictInfo);
+                        $this->saveConflictMetadata($entityType, $syncId, $userId, $clientData, $conflictInfo, $deviceId);
 
                         continue;
                     }
@@ -288,12 +290,12 @@ class SyncOrchestratorService
                     }
                 }
 
-                $updated = $processor->update($toUpdate, $userId, $existingMap);
+                $updated = $processor->update($toUpdate, $userId, $existingMap, $deviceId);
 
                 return [
-                    'created' => $processor->create($toCreate, $userId),
+                    'created' => $processor->create($toCreate, $userId, $deviceId),
                     'updated' => $updated,
-                    'deleted' => $processor->delete($toDelete, $userId),
+                    'deleted' => $processor->delete($toDelete, $userId, $deviceId),
                     'conflicts' => $conflicts,
                     'errors' => [],
                 ];
@@ -308,18 +310,18 @@ class SyncOrchestratorService
             ]);
 
             return $this->executeEntityOperationsPerItem(
-                $processor, $entityType, $toCreate, $toUpdate, $toDelete, $userId, $existingMap, $conflicts
+                $processor, $entityType, $toCreate, $toUpdate, $toDelete, $userId, $existingMap, $conflicts, $deviceId
             );
         }
     }
 
-    private function saveConflictMetadata(string $entityType, string $syncId, int $userId, array $clientData, array $conflictInfo = []): void
+    private function saveConflictMetadata(string $entityType, string $syncId, int $userId, array $clientData, array $conflictInfo = [], string $deviceId = ''): void
     {
         $conflictData = $clientData;
         if (! empty($conflictInfo)) {
             $conflictData = array_merge($clientData, $conflictInfo);
         }
 
-        $this->syncMetadataRepo->markConflict($entityType, $syncId, $userId, $conflictData);
+        $this->syncMetadataRepo->markConflict($entityType, $syncId, $userId, $conflictData, $deviceId);
     }
 }
