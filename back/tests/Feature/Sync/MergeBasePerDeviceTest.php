@@ -184,6 +184,54 @@ class MergeBasePerDeviceTest extends TestCase
         $this->assertArrayHasKey('_version', $base);
     }
 
+    public function test_a_conflict_opened_before_the_device_id_existed_stays_actionable(): void
+    {
+        // A conflict left open by the version without device ids lives under
+        // the legacy empty device id: the migration keeps it there.
+        $this->orchestrator->merge(
+            ['account' => [$this->accountPayload()]],
+            $this->user->id,
+            ''
+        );
+
+        $legacyMeta = SyncMetadata::where('entity_type', 'account')
+            ->where('entity_id', 'acc-device-1')
+            ->where('user_id', $this->user->id)
+            ->where('device_id', '')
+            ->firstOrFail();
+
+        $legacyMeta->sync_status = 'conflict';
+        $legacyMeta->conflict_data = ['initial_balance' => ['client' => 0, 'server' => 100]];
+        $legacyMeta->save();
+
+        // The upgraded app sends its own device id, so the legacy conflict
+        // must still be listed.
+        $listing = $this->actingAs($this->user, 'web')
+            ->getJson('/api/sync/active-conflicts?device_id=device-new');
+
+        $listing->assertStatus(200);
+        $this->assertSame(
+            ['acc-device-1'],
+            array_column($listing->json('conflicts'), 'entity_id'),
+            'The legacy conflict must stay visible to the upgraded device'
+        );
+
+        // And it must be resolvable: the row is adopted by the device.
+        $resolution = $this->actingAs($this->user, 'web')
+            ->postJson('/api/sync/resolve-conflict', [
+                'entity_type' => 'account',
+                'entity_id' => 'acc-device-1',
+                'resolution' => 'server',
+                'device_id' => 'device-new',
+            ]);
+
+        $resolution->assertStatus(200);
+
+        $legacyMeta->refresh();
+        $this->assertSame('resolved', $legacyMeta->sync_status, 'The legacy conflict must be closed');
+        $this->assertSame('device-new', $legacyMeta->device_id, 'The legacy conflict must be adopted by the device');
+    }
+
     public function test_a_push_without_device_id_keeps_working(): void
     {
         // A legacy client does not send the device id: the push still works

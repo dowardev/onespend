@@ -975,7 +975,7 @@ class SyncController extends Controller
         $deviceId = (string) $request->input('device_id', '');
 
         $query = SyncMetadata::forUser($user->id)
-            ->forDevice($deviceId)
+            ->forDeviceOrLegacy($deviceId)
             ->conflicted()
             ->orderBy('updated_at', 'desc');
 
@@ -997,7 +997,7 @@ class SyncController extends Controller
     {
         $startTime = microtime(true);
         $conflicts = SyncMetadata::forUser($request->user()->id)
-            ->forDevice((string) $request->input('device_id', ''))
+            ->forDeviceOrLegacy((string) $request->input('device_id', ''))
             ->resolved()
             ->orderBy('updated_at', 'desc')
             ->limit(50)
@@ -1019,10 +1019,7 @@ class SyncController extends Controller
         // GitHub #58: the conflict belongs to the device that pushed it.
         $deviceId = (string) $request->input('device_id', '');
 
-        $syncMeta = SyncMetadata::forUser($user->id)
-            ->byEntity($entityType, $entityId)
-            ->forDevice($deviceId)
-            ->first();
+        $syncMeta = $this->findConflictMetadata($user->id, $entityType, $entityId, $deviceId);
 
         if (! $syncMeta) {
             $this->recordSyncMetrics('resolveConflict', $startTime, 'not_found');
@@ -1119,10 +1116,7 @@ class SyncController extends Controller
                 $resolution = $res['resolution'] ?? 'server';
                 $clientData = $res['client_data'] ?? null;
 
-                $syncMeta = SyncMetadata::forUser($user->id)
-                    ->byEntity($entityType, $entityId)
-                    ->forDevice($deviceId)
-                    ->first();
+                $syncMeta = $this->findConflictMetadata($user->id, $entityType, $entityId, $deviceId);
 
                 if (! $syncMeta) {
                     $errors[] = ['index' => $index, 'entity_type' => $entityType, 'entity_id' => $entityId, 'error' => 'Conflict not found'];
@@ -1194,6 +1188,38 @@ class SyncController extends Controller
             'errors' => $errors,
             'entities' => $entities,
         ]);
+    }
+
+    /**
+     * GitHub #58: a conflict created before the device id existed lives under
+     * the legacy empty device id. When the device has no row of its own, the
+     * legacy row is adopted by this device so an upgrade never strands a
+     * conflict that was already open.
+     */
+    private function findConflictMetadata(int $userId, string $entityType, string $entityId, string $deviceId): ?SyncMetadata
+    {
+        $syncMeta = SyncMetadata::forUser($userId)
+            ->byEntity($entityType, $entityId)
+            ->forDevice($deviceId)
+            ->first();
+
+        if ($syncMeta || $deviceId === '') {
+            return $syncMeta;
+        }
+
+        $legacyMeta = SyncMetadata::forUser($userId)
+            ->byEntity($entityType, $entityId)
+            ->where('device_id', '')
+            ->first();
+
+        if (! $legacyMeta) {
+            return null;
+        }
+
+        $legacyMeta->device_id = $deviceId;
+        $legacyMeta->save();
+
+        return $legacyMeta;
     }
 
     private function formatItem(string $entityType, $item, array $supplierProductsCache = []): array

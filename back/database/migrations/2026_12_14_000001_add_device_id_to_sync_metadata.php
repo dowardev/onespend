@@ -32,12 +32,14 @@ return new class extends Migration
 
     public function down(): void
     {
+        // The per-device rows have to go before the old unique constraint comes
+        // back: restoring it first fails while several devices share an entity.
+        DB::statement('DELETE FROM sync_metadata WHERE device_id <> \'\'');
+
         Schema::table('sync_metadata', function (Blueprint $table) {
             $table->dropUnique('sync_metadata_unique_entity_device');
             $table->unique(['entity_type', 'entity_id', 'user_id'], 'sync_metadata_unique_entity');
         });
-
-        DB::statement('DELETE FROM sync_metadata WHERE device_id <> \'\'');
 
         Schema::table('sync_metadata', function (Blueprint $table) {
             $table->dropColumn('device_id');

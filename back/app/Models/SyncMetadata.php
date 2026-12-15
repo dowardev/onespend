@@ -47,6 +47,17 @@ class SyncMetadata extends Model
         return $query->where('device_id', $deviceId);
     }
 
+    /**
+     * GitHub #58: rows created before the device id existed live under the
+     * legacy empty device id, so a device still has to see them.
+     */
+    public function scopeForDeviceOrLegacy($query, string $deviceId)
+    {
+        return $query->where(function ($query) use ($deviceId) {
+            $query->where('device_id', $deviceId)->orWhere('device_id', '');
+        });
+    }
+
     public function scopePending($query)
     {
         return $query->where('sync_status', 'pending');
