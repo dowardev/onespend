@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import { getToken } from '../tokenStorage';
+import { createDpopProofHeader } from '../dpopProof';
 import { fetchWithTimeout } from '@/utils/fetchWithTimeout';
 import { resolveApiBaseUrl } from './syncConfig';
 import { getDeviceId } from './deviceId';
@@ -77,20 +78,31 @@ export class SyncApiService {
     }
   }
 
-  async getAuthHeaders(contentType = 'application/json'): Promise<HeadersInit> {
+  /**
+   * GitHub #47: the SSO binds the access token to the client's DPoP key,
+   * so every request has to carry a proof signed with that key. The method
+   * and the URL are part of the proof (`htm` and `htu`).
+   */
+  async getAuthHeaders(params: { contentType?: string; method: string; url: string }): Promise<HeadersInit> {
+    const { contentType = 'application/json', method, url } = params;
     const token = await getToken();
     const headers: HeadersInit = { Authorization: `Bearer ${token}` };
     if (contentType) {
       headers['Content-Type'] = contentType;
     }
     (headers as Record<string, string>)['X-Sync-Protocol-Version'] = '2';
+    const dpopProof = await createDpopProofHeader({ method, url, accessToken: token });
+    if (dpopProof) {
+      (headers as Record<string, string>)['DPoP'] = dpopProof;
+    }
     return headers;
   }
 
   async merge(params: { data: Record<string, unknown[]>; timeoutMs?: number; async?: boolean }): Promise<Response> {
     const { data, timeoutMs = 30000, async = false } = params;
     const apiBaseUrl = await requireApiBaseUrl();
-    const headers = await this.getAuthHeaders();
+    const url = `${apiBaseUrl}/api/sync/merge`;
+    const headers = await this.getAuthHeaders({ method: 'POST', url });
     // GitHub #58: the push says which installation it comes from, so the
     // server keeps a merge base per device instead of one shared base.
     const deviceId = await getDeviceId();
@@ -100,7 +112,7 @@ export class SyncApiService {
     this.activeAbortController = new AbortController();
     try {
       return this.request({
-        url: `${apiBaseUrl}/api/sync/merge`,
+        url,
         options: {
           method: 'POST',
           headers,
@@ -117,12 +129,13 @@ export class SyncApiService {
   async resolveConflict(params: { body: Record<string, unknown>; timeoutMs?: number }): Promise<Response> {
     const { body, timeoutMs = 15000 } = params;
     const apiBaseUrl = await requireApiBaseUrl();
-    const headers = await this.getAuthHeaders();
+    const url = `${apiBaseUrl}/api/sync/resolve-conflict`;
+    const headers = await this.getAuthHeaders({ method: 'POST', url });
     // GitHub #58: the conflict belongs to the device that pushed it, so the
     // resolution has to name that device.
     const deviceId = await getDeviceId();
     return this.request({
-      url: `${apiBaseUrl}/api/sync/resolve-conflict`,
+      url,
       options: {
         method: 'POST',
         headers,
@@ -135,14 +148,15 @@ export class SyncApiService {
   async getChanges(params: { lastSync: string; cursor?: string | null; limit?: number; types?: string[] }): Promise<Response> {
     const { lastSync, cursor, limit = 200, types } = params;
     const apiBaseUrl = await requireApiBaseUrl();
-    const headers = await this.getAuthHeaders();
     const searchParams = new URLSearchParams({ last_sync: lastSync, limit: String(limit) });
     if (cursor) searchParams.set('cursor', cursor);
     if (types) types.forEach(t => searchParams.append('types[]', t));
+    const url = `${apiBaseUrl}/api/sync/changes?${searchParams}`;
+    const headers = await this.getAuthHeaders({ method: 'GET', url });
     this.activeAbortController = new AbortController();
     try {
       return this.request({
-        url: `${apiBaseUrl}/api/sync/changes?${searchParams}`,
+        url,
         options: { method: 'GET', headers },
         timeoutMs: 30000,
         signal: this.activeAbortController.signal,
@@ -155,10 +169,6 @@ export class SyncApiService {
   async fullSync(params: { types?: string[]; since?: number; etag?: string | null } = {}): Promise<Response> {
     const { types, since, etag } = params;
     const apiBaseUrl = await requireApiBaseUrl();
-    const headers = await this.getAuthHeaders();
-    if (etag) {
-      (headers as Record<string, string>)['If-None-Match'] = etag;
-    }
     const searchParams = new URLSearchParams();
     if (types && types.length > 0) {
       types.forEach(t => searchParams.append('types[]', t));
@@ -168,6 +178,10 @@ export class SyncApiService {
     }
     const queryString = searchParams.toString();
     const url = queryString ? `${apiBaseUrl}/api/sync/full?${queryString}` : `${apiBaseUrl}/api/sync/full`;
+    const headers = await this.getAuthHeaders({ method: 'GET', url });
+    if (etag) {
+      (headers as Record<string, string>)['If-None-Match'] = etag;
+    }
     this.activeAbortController = new AbortController();
     try {
       return this.request({
@@ -184,11 +198,12 @@ export class SyncApiService {
   async resolveConflictsBatch(params: { resolutions: Array<{ entity_type: string; entity_id: string; resolution: string; client_data?: Record<string, unknown> }>; timeoutMs?: number }): Promise<Response> {
     const { resolutions, timeoutMs = 30000 } = params;
     const apiBaseUrl = await requireApiBaseUrl();
-    const headers = await this.getAuthHeaders();
+    const url = `${apiBaseUrl}/api/sync/resolve-conflicts-batch`;
+    const headers = await this.getAuthHeaders({ method: 'POST', url });
     // GitHub #58: the resolution applies to the conflicts of this device.
     const deviceId = await getDeviceId();
     return this.request({
-      url: `${apiBaseUrl}/api/sync/resolve-conflicts-batch`,
+      url,
       options: {
         method: 'POST',
         headers,
@@ -201,7 +216,6 @@ export class SyncApiService {
   async getActiveConflicts(params: { entityType?: string; timeoutMs?: number } = {}): Promise<Response> {
     const { entityType, timeoutMs = 15000 } = params;
     const apiBaseUrl = await requireApiBaseUrl();
-    const headers = await this.getAuthHeaders();
     // GitHub #58: the conflicts of this device.
     const deviceId = await getDeviceId();
     const searchParams = new URLSearchParams();
@@ -211,6 +225,7 @@ export class SyncApiService {
     const url = queryString
       ? `${apiBaseUrl}/api/sync/active-conflicts?${queryString}`
       : `${apiBaseUrl}/api/sync/active-conflicts`;
+    const headers = await this.getAuthHeaders({ method: 'GET', url });
     return this.request({
       url,
       options: { method: 'GET', headers },
@@ -221,14 +236,15 @@ export class SyncApiService {
   async getResolvedConflicts(params: { timeoutMs?: number } = {}): Promise<Response> {
     const { timeoutMs = 15000 } = params;
     const apiBaseUrl = await requireApiBaseUrl();
-    const headers = await this.getAuthHeaders();
     // GitHub #58: the resolved conflicts of this device.
     const deviceId = await getDeviceId();
     const searchParams = new URLSearchParams();
     searchParams.set('device_id', deviceId);
     const queryString = searchParams.toString();
+    const url = `${apiBaseUrl}/api/sync/conflicts?${queryString}`;
+    const headers = await this.getAuthHeaders({ method: 'GET', url });
     return this.request({
-      url: `${apiBaseUrl}/api/sync/conflicts?${queryString}`,
+      url,
       options: { method: 'GET', headers },
       timeoutMs,
     });
@@ -237,9 +253,10 @@ export class SyncApiService {
   async mergeStatus(params: { jobId: number; timeoutMs?: number }): Promise<Response> {
     const { jobId, timeoutMs = 15000 } = params;
     const apiBaseUrl = await requireApiBaseUrl();
-    const headers = await this.getAuthHeaders();
+    const url = `${apiBaseUrl}/api/sync/merge-status/${jobId}`;
+    const headers = await this.getAuthHeaders({ method: 'GET', url });
     return this.request({
-      url: `${apiBaseUrl}/api/sync/merge-status/${jobId}`,
+      url,
       options: { method: 'GET', headers },
       timeoutMs,
     });

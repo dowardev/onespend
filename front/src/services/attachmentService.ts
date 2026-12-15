@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import { getToken } from './tokenStorage';
+import { createDpopProofHeader } from './dpopProof';
 import { fetchWithTimeout } from '@/utils/fetchWithTimeout';
 import { resolveApiBaseUrl, readSyncConfig } from './sync/syncConfig';
 
@@ -58,11 +59,22 @@ export interface AttachmentUploadResponse {
   total_errors: number;
 }
 
-async function getHeaders(): Promise<HeadersInit> {
+/**
+ * GitHub #47: the SSO binds the access token to the client's DPoP key, so
+ * every request that carries the token has to carry a proof signed with
+ * that key too. The method and the URL are part of the proof (`htm` and
+ * `htu`).
+ */
+async function getHeaders(params: { method: string; url: string }): Promise<HeadersInit> {
+  const { method, url } = params;
   const token = await getToken();
   const headers: HeadersInit = {};
   if (token) {
     headers['Authorization'] = `Bearer ${token}`;
+  }
+  const dpopProof = await createDpopProofHeader({ method, url, accessToken: token });
+  if (dpopProof) {
+    (headers as Record<string, string>)['DPoP'] = dpopProof;
   }
   return headers;
 }
@@ -77,8 +89,9 @@ async function handleResponse<T>(response: Response): Promise<T> {
 
 export async function listAttachments(entrySyncId: string): Promise<AttachmentListResponse> {
   const apiBaseUrl = await requireApiBaseUrl();
-  const headers = await getHeaders();
-  const response = await fetch(`${apiBaseUrl}/api/budget-entries/${entrySyncId}/attachments`, {
+  const url = `${apiBaseUrl}/api/budget-entries/${entrySyncId}/attachments`;
+  const headers = await getHeaders({ method: 'GET', url });
+  const response = await fetch(url, {
     method: 'GET',
     headers,
   });
@@ -91,14 +104,15 @@ export async function uploadAttachments(
   timeoutMs = 120000,
 ): Promise<AttachmentUploadResponse> {
   const apiBaseUrl = await requireApiBaseUrl();
-  const headers = await getHeaders();
+  const url = `${apiBaseUrl}/api/budget-entries/${entrySyncId}/attachments`;
+  const headers = await getHeaders({ method: 'POST', url });
   const formData = new FormData();
   files.forEach((file) => {
     formData.append('files', file);
   });
 
   const response = await fetchWithTimeout({
-    url: `${apiBaseUrl}/api/budget-entries/${entrySyncId}/attachments`,
+    url,
     options: { method: 'POST', headers, body: formData },
     timeoutMs,
   });
@@ -107,8 +121,9 @@ export async function uploadAttachments(
 
 export async function listProviderAttachments(providerSyncId: string): Promise<AttachmentListResponse> {
   const apiBaseUrl = await requireApiBaseUrl();
-  const headers = await getHeaders();
-  const response = await fetch(`${apiBaseUrl}/api/budget-providers/${providerSyncId}/attachments`, {
+  const url = `${apiBaseUrl}/api/budget-providers/${providerSyncId}/attachments`;
+  const headers = await getHeaders({ method: 'GET', url });
+  const response = await fetch(url, {
     method: 'GET',
     headers,
   });
@@ -121,14 +136,15 @@ export async function uploadProviderAttachments(
   timeoutMs = 120000,
 ): Promise<AttachmentUploadResponse> {
   const apiBaseUrl = await requireApiBaseUrl();
-  const headers = await getHeaders();
+  const url = `${apiBaseUrl}/api/budget-providers/${providerSyncId}/attachments`;
+  const headers = await getHeaders({ method: 'POST', url });
   const formData = new FormData();
   files.forEach((file) => {
     formData.append('files', file);
   });
 
   const response = await fetchWithTimeout({
-    url: `${apiBaseUrl}/api/budget-providers/${providerSyncId}/attachments`,
+    url,
     options: { method: 'POST', headers, body: formData },
     timeoutMs,
   });
@@ -137,8 +153,9 @@ export async function uploadProviderAttachments(
 
 export async function downloadAttachment(attachmentId: number): Promise<Blob> {
   const apiBaseUrl = await requireApiBaseUrl();
-  const headers = await getHeaders();
-  const response = await fetch(`${apiBaseUrl}/api/attachments/${attachmentId}/download`, {
+  const url = `${apiBaseUrl}/api/attachments/${attachmentId}/download`;
+  const headers = await getHeaders({ method: 'GET', url });
+  const response = await fetch(url, {
     method: 'GET',
     headers,
   });
@@ -150,8 +167,9 @@ export async function downloadAttachment(attachmentId: number): Promise<Blob> {
 
 export async function deleteAttachment(attachmentId: number): Promise<void> {
   const apiBaseUrl = await requireApiBaseUrl();
-  const headers = await getHeaders();
-  const response = await fetch(`${apiBaseUrl}/api/attachments/${attachmentId}`, {
+  const url = `${apiBaseUrl}/api/attachments/${attachmentId}`;
+  const headers = await getHeaders({ method: 'DELETE', url });
+  const response = await fetch(url, {
     method: 'DELETE',
     headers,
   });
@@ -164,8 +182,9 @@ export async function deleteAttachment(attachmentId: number): Promise<void> {
 export async function deleteAttachments(ids: number[]): Promise<void> {
   if (ids.length === 0) return;
   const apiBaseUrl = await requireApiBaseUrl();
-  const headers = await getHeaders();
-  const response = await fetch(`${apiBaseUrl}/api/attachments/batch-delete`, {
+  const url = `${apiBaseUrl}/api/attachments/batch-delete`;
+  const headers = await getHeaders({ method: 'POST', url });
+  const response = await fetch(url, {
     method: 'POST',
     headers: { ...headers, 'Content-Type': 'application/json' },
     body: JSON.stringify({ ids }),
