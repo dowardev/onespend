@@ -472,7 +472,7 @@ removes a lot of friction on a fresh machine or after a DB reset.
 3. Configure `back/.env` (DB, mail, SSO, `APP_URL`, `FRONTEND_URL`)
 4. Generate `APP_KEY` (injects the line if missing)
 5. Configure SSO credentials (`SSO_URL`, `SSO_CLIENT_ID`, `SSO_CLIENT_SECRET`).
-   The client in the SSO must have a secret and allow the `client_credentials` grant: the role resolution of the backend runs over that service channel, and the backend does not serve traffic without it.
+   The client in the SSO must have a secret and allow the `client_credentials` grant: the role resolution of the backend runs over that service channel, so the backend needs `SSO_CLIENT_SECRET` to resolve the roles of a user.
 6. Run migrations (with optional DB reset + re-seed via `migrate:fresh --seed`)
 7. Configure `front/.env.development` or `front/.env.production`
 8. Build the frontend (`pnpm run build`), unless `--skip-front-build` or shared hosting

@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
-- The backend refuses to serve traffic when the SSO service channel is not configured: the role resolution runs over `client_credentials`, so a deployment without `SSO_CLIENT_SECRET` fails on every protected route instead of reporting a deployment fault up front (GitHub #47).
+- The backend reports a deployment fault when the SSO service channel is not configured: the role resolution runs over `client_credentials`, so a deployment without `SSO_CLIENT_SECRET` logs the fault as critical at boot and the requests that resolve SSO users answer `503` with that message, while the public routes and the health check keep working (GitHub #47).
 
 ### Changed
 - `dowardev/sso-server` is upgraded from 0.1 to 0.2. The roles of a user are now resolved over the service channel (`client_credentials` against the SSO) instead of forwarding the user's DPoP-bound token to the SSO `GET /me`: a DPoP-bound token can never be replayed from a server, because the proof needs the key that only lives in the browser. The channel is mandatory, so the backend needs `SSO_CLIENT_SECRET` (`config/sso.php`), the client of the SSO has to allow the `client_credentials` grant, and the package requires PHP 8.3 or newer (GitHub #47).

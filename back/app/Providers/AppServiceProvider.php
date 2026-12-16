@@ -8,6 +8,7 @@ namespace App\Providers;
 
 use App\Metrics\SyncMetrics;
 use Illuminate\Auth\Notifications\ResetPassword;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\ServiceProvider;
 use RuntimeException;
 
@@ -28,7 +29,9 @@ class AppServiceProvider extends ServiceProvider
      */
     public function boot(): void
     {
-        $this->guardSsoServiceChannel();
+        if (! $this->app->runningInConsole() && ! in_array(app()->environment(), ['local', 'testing'], true)) {
+            $this->reportSsoServiceChannelConfiguration();
+        }
 
         ResetPassword::createUrlUsing(function (object $notifiable, string $token) {
             return config('app.frontend_url')."/password-reset/$token?email={$notifiable->getEmailForPasswordReset()}";
@@ -36,25 +39,38 @@ class AppServiceProvider extends ServiceProvider
     }
 
     /**
-     * The SSO service channel is mandatory since sso-server 0.2, so the
-     * credential is required before the application serves traffic.
+     * The SSO service channel is mandatory since sso-server 0.2, but a missing
+     * credential must not take the whole backend down: the misconfiguration is
+     * reported at boot and only the requests that resolve SSO users fail.
      */
-    private function guardSsoServiceChannel(): void
+    public function reportSsoServiceChannelConfiguration(): void
     {
-        if ($this->app->runningInConsole() || in_array(app()->environment(), ['local', 'testing'], true)) {
-            return;
+        $error = self::ssoServiceChannelConfigurationError(config('sso.client_secret'), config('sso.client_id'));
+
+        if ($error !== null) {
+            Log::critical($error);
+        }
+    }
+
+    /**
+     * Describes the SSO service channel fault, or null when it is configured.
+     */
+    public static function ssoServiceChannelConfigurationError(mixed $secret, mixed $clientId): ?string
+    {
+        if (! is_string($secret) || trim($secret) === '') {
+            return 'The SSO service channel is not configured: set SSO_CLIENT_SECRET for the SSO client "'
+                .(string) $clientId.'" and allow the client_credentials grant for it in the SSO.';
         }
 
-        self::assertSsoServiceChannelConfigured(config('sso.client_secret'), config('sso.client_id'));
+        return null;
     }
 
     public static function assertSsoServiceChannelConfigured(mixed $secret, mixed $clientId): void
     {
-        if (! is_string($secret) || trim($secret) === '') {
-            throw new RuntimeException(
-                'The SSO service channel is not configured: set SSO_CLIENT_SECRET for the SSO client "'
-                .(string) $clientId.'" and allow the client_credentials grant for it in the SSO.'
-            );
+        $error = self::ssoServiceChannelConfigurationError($secret, $clientId);
+
+        if ($error !== null) {
+            throw new RuntimeException($error);
         }
     }
 }
