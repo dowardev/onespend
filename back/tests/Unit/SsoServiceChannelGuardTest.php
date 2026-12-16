@@ -7,6 +7,7 @@
 namespace Tests\Unit;
 
 use App\Providers\AppServiceProvider;
+use Illuminate\Foundation\Application;
 use Illuminate\Support\Facades\Log;
 use Tests\TestCase;
 
@@ -38,17 +39,26 @@ class SsoServiceChannelGuardTest extends TestCase
         $this->assertNull(AppServiceProvider::ssoServiceChannelConfigurationError('a-secret', 'onespend-app'));
     }
 
-    public function test_the_boot_does_not_fail_without_the_service_credential(): void
+    public function test_the_boot_reports_the_missing_credential_on_a_deployed_request(): void
     {
         config(['sso.client_secret' => null, 'sso.client_id' => 'onespend-app']);
 
         Log::spy();
 
-        (new AppServiceProvider($this->app))->reportSsoServiceChannelConfiguration();
-        (new AppServiceProvider($this->app))->boot();
+        $this->bootAsDeployedRequest();
 
         Log::shouldHaveReceived('critical')->once();
-        $this->assertTrue(true);
+    }
+
+    public function test_the_boot_stays_silent_while_running_in_the_console(): void
+    {
+        config(['sso.client_secret' => null, 'sso.client_id' => 'onespend-app']);
+
+        Log::spy();
+
+        (new AppServiceProvider($this->app))->boot();
+
+        Log::shouldNotHaveReceived('critical');
     }
 
     public function test_the_health_endpoint_answers_without_the_service_credential(): void
@@ -56,5 +66,26 @@ class SsoServiceChannelGuardTest extends TestCase
         config(['sso.client_secret' => null, 'sso.client_id' => 'onespend-app']);
 
         $this->get('/up')->assertOk();
+    }
+
+    /**
+     * Boots the provider the way a deployed request does: not running in the
+     * console and outside the local and testing environments.
+     */
+    private function bootAsDeployedRequest(): void
+    {
+        $runningInConsole = new \ReflectionProperty(Application::class, 'isRunningInConsole');
+        $previousConsoleFlag = $runningInConsole->getValue($this->app);
+        $previousEnvironment = $this->app['env'];
+
+        $runningInConsole->setValue($this->app, false);
+        $this->app['env'] = 'production';
+
+        try {
+            (new AppServiceProvider($this->app))->boot();
+        } finally {
+            $runningInConsole->setValue($this->app, $previousConsoleFlag);
+            $this->app['env'] = $previousEnvironment;
+        }
     }
 }
