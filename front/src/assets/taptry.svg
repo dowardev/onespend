@@ -1,0 +1,12 @@
+<!--
+SPDX-FileCopyrightText: 2026 DowarDev
+
+SPDX-License-Identifier: AGPL-3.0-only
+-->
+<svg width="180" height="102" viewBox="0 0 180 102" fill="none" xmlns="http://www.w3.org/2000/svg">
+<path d="M0 92C0 86.4772 4.47715 82 10 82H50C55.5228 82 60 86.4772 60 92C60 97.5228 55.5228 102 50 102H10C4.47715 102 0 97.5228 0 92Z" fill="#0075DE"/>
+<path d="M120 92C120 86.4772 124.477 82 130 82H170C175.523 82 180 86.4772 180 92C180 97.5228 175.523 102 170 102H130C124.477 102 120 97.5228 120 92Z" fill="#0075DE"/>
+<rect x="33.7421" y="19" width="60" height="20" rx="10" transform="rotate(45 33.7421 19)" fill="#0075DE"/>
+<rect x="103.85" y="61.4264" width="60" height="20" rx="10" transform="rotate(-45 103.85 61.4264)" fill="#0075DE"/>
+<rect x="100" width="60" height="20" rx="10" transform="rotate(90 100 0)" fill="#0075DE"/>
+</svg>

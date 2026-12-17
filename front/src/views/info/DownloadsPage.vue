@@ -60,7 +60,7 @@ SPDX-License-Identifier: AGPL-3.0-only
                       <h3>{{ t('downloads.googlePlay') }}</h3>
                       <p>{{ t('downloads.googlePlayPlatform') }}</p>
                     </ion-label>
-                    <ion-badge slot="end" color="medium">{{ t('downloads.googlePlayStatus') }}</ion-badge>
+                    <ion-badge slot="end" color="success">{{ t('downloads.available') }}</ion-badge>
                   </ion-item>
                   <div slot="content" class="ac-content">
                     <ion-item class="transparent">
@@ -68,10 +68,12 @@ SPDX-License-Identifier: AGPL-3.0-only
                         <h3>{{ t('downloads.googlePlayRequirements') }}</h3>
                         <p>{{ t('downloads.googlePlayRequirementsBody') }}</p>
                       </ion-label>
-                      <ion-button slot="end" fill="clear" disabled>
+                      <ion-button slot="end" fill="clear" @click="openGooglePlay">
                         <ion-icon :icon="downloadOutline"></ion-icon>
                       </ion-button>
                     </ion-item>
+
+                    <p class="ac-note">{{ t('downloads.googlePlayNote') }}</p>
                   </div>
                 </ion-accordion>
 
@@ -107,6 +109,42 @@ SPDX-License-Identifier: AGPL-3.0-only
                       </ion-button>
                     </ion-item>
                     <p class="ac-note">{{ t('downloads.fdroidNote') }}</p>
+                  </div>
+                </ion-accordion>
+
+                <!-- Taptry -->
+                <ion-accordion value="taptry">
+                  <ion-item slot="header" lines="none" class="transparent">
+                    <img
+                      slot="start"
+                      :src="taptryLogo"
+                      :alt="t('downloads.taptry')"
+                      class="brand-logo"
+                    />
+
+                    <ion-label>
+                      <h3>{{ t('downloads.taptry') }}</h3>
+
+                      <p>{{ t('downloads.taptrySubtitle') }}</p>
+                    </ion-label>
+
+                    <ion-badge slot="end" color="success">{{ t('downloads.available') }}</ion-badge>
+                  </ion-item>
+
+                  <div slot="content" class="ac-content">
+                    <ion-item class="transparent">
+                      <ion-label>
+                        <h3>{{ t('common.requirements') }}</h3>
+
+                        <p>{{ t('downloads.androidRequirementsBody') }}</p>
+                      </ion-label>
+
+                      <ion-button slot="end" fill="clear" @click="openTaptry">
+                        <ion-icon :icon="downloadOutline"></ion-icon>
+                      </ion-button>
+                    </ion-item>
+
+                    <p class="ac-note">{{ t('downloads.taptryNote') }}</p>
                   </div>
                 </ion-accordion>
 
@@ -437,6 +475,7 @@ import {
   IonButton,
 } from '@ionic/vue';
 import { desktopOutline, downloadOutline, globeOutline, phonePortraitOutline } from 'ionicons/icons';
+import taptryLogo from '@/assets/taptry.svg';
 
 // 2. Controllers / Composables
 const { t } = useLocale();
@@ -462,6 +501,15 @@ function openPwa() {
   window.open(window.location.origin, '_blank', 'noopener');
 }
 
+function openGooglePlay() {
+  // The store listing always serves the latest published build
+  window.open('https://play.google.com/store/apps/details?id=com.dowardev.onespend&hl=es', '_blank', 'noopener');
+}
+
+function openTaptry() {
+  window.open('https://taptry.in/app/onespend', '_blank', 'noopener');
+}
+
 function openFdroid() {
   // The package page always serves the latest published build
   window.open('https://f-droid.org/packages/com.dowardev.onespend/', '_blank', 'noopener');
@@ -477,6 +525,13 @@ function openUptodown() {
 .brand-icon {
   width: 40px;
   height: 40px;
+  flex-shrink: 0;
+}
+/* Taptry ships a wide wordmark (180x102), so it keeps its aspect ratio
+   instead of being squared off like the monochrome brand icons. */
+.brand-logo {
+  height: 32px;
+  width: auto;
   flex-shrink: 0;
 }
 .ac-content {
