@@ -82,9 +82,15 @@ SSO_CLIENT_ID=onespend-app
 SSO_CLIENT_SECRET=<the secret of the client in the SSO>
 ```
 
+Both variables have to describe the same registration of the SSO. The
+`SSO_CLIENT_ID` default of `back/config/sso.php` is the OneSpend client
+(`onespend-app`); a deployment that never set the variable used to run as
+the client `1`, so it has to set `SSO_CLIENT_ID` explicitly to the client of
+its own registration, together with that client's secret.
+
 Without `SSO_CLIENT_SECRET` every role resolution fails with
 `SsoConfigurationException` — a deployment fault, reported as such and not
-masked by a warm cache. The backend checks the credential at boot (outside `local` and `testing`): it logs the fault as critical instead of refusing to start, so the public routes and the health check keep answering, and the requests that resolve SSO users fail with `503` and the same message.
+masked by a warm cache. The backend checks the credential at boot (outside `local` and `testing`): it logs the fault as critical instead of refusing to start, so the public routes and the health check keep answering, and the requests that resolve SSO users fail with `503` and the same message. The report is rate limited to one entry per hour: the provider boots on every request, and an unrepeated critical entry would write one line per request and exhaust the log storage of the deployment. A missing `SSO_CLIENT_ID` is reported the same way, naming both variables.
 
 The package requires **PHP 8.3 or newer**, so `back/composer.json` declares
 `"php": "^8.3"` and `DEPLOY.md` states the new minimum. CI and the pinned

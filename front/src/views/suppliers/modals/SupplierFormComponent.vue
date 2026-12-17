@@ -183,7 +183,7 @@ import { required, maxLength } from '@vuelidate/validators';
 
 import type { Supplier } from '@/controllers/suppliersController';
 import { getToken } from '@/services/tokenStorage';
-import { createDpopProofHeader } from '@/services/dpopProof';
+import { createDpopProofHeader, resolveSameOriginUrl } from '@/services/dpopProof';
 import { resolveApiBaseUrl } from '@/services/sync/syncConfig';
 
 
@@ -321,16 +321,6 @@ function removeImage() {
 
 const loadedImages = reactive(new Map<string, string>());
 
-function isSameOrigin(params: { url: string; base: string }): boolean {
-  const { url, base } = params;
-  if (!base) return false;
-  try {
-    return new URL(url).origin === new URL(base).origin;
-  } catch {
-    return false;
-  }
-}
-
 async function fetchProductImage(params: { imageUrl: string }): Promise<void> {
   const { imageUrl } = params;
   if (loadedImages.has(imageUrl)) return;
@@ -342,11 +332,15 @@ async function fetchProductImage(params: { imageUrl: string }): Promise<void> {
     // is not signed: the proof would be useless there and it would send a
     // hash of the token to a third party.
     const apiBaseUrl = await resolveApiBaseUrl();
-    if (isSameOrigin({ url: imageUrl, base: apiBaseUrl })) {
-      const dpopProof = await createDpopProofHeader({ method: 'GET', url: imageUrl, accessToken: token });
+    // The image URL can arrive as a root relative path, so it is resolved
+    // against the API base before the origin is compared and before it is
+    // signed and fetched.
+    const resolved = resolveSameOriginUrl({ url: imageUrl, base: apiBaseUrl });
+    if (resolved.isSameOrigin) {
+      const dpopProof = await createDpopProofHeader({ method: 'GET', url: resolved.url, accessToken: token });
       if (dpopProof) headers['DPoP'] = dpopProof;
     }
-    const response = await fetch(imageUrl, {
+    const response = await fetch(resolved.url, {
       headers,
     });
     if (!response.ok) return;

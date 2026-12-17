@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import { describe, expect, test, vi, beforeEach } from 'vitest';
-import { buildDpopHtu, createDpopProofHeader } from '@/services/dpopProof';
+import { buildDpopHtu, createDpopProofHeader, resolveSameOriginUrl } from '@/services/dpopProof';
 
 const mockGetSSOClient = vi.fn();
 
@@ -21,6 +21,54 @@ describe('buildDpopHtu', () => {
 
   test('keeps the port of a local server', () => {
     expect(buildDpopHtu('http://localhost:8000/api/sync/full?since=3')).toBe('http://localhost:8000/api/sync/full');
+  });
+});
+
+describe('resolveSameOriginUrl', () => {
+  test('keeps an absolute URL of the API origin', () => {
+    const resolved = resolveSameOriginUrl({
+      url: 'https://api.onespend.app/api/budget-providers/1/image',
+      base: 'https://api.onespend.app/api',
+    });
+
+    expect(resolved.isSameOrigin).toBe(true);
+    expect(resolved.url).toBe('https://api.onespend.app/api/budget-providers/1/image');
+  });
+
+  test('resolves a root relative URL against the API base', () => {
+    const resolved = resolveSameOriginUrl({
+      url: '/api/budget-providers/1/image',
+      base: 'https://api.onespend.app/api',
+    });
+
+    expect(resolved.isSameOrigin).toBe(true);
+    expect(resolved.url).toBe('https://api.onespend.app/api/budget-providers/1/image');
+  });
+
+  test('resolves a relative URL against the path of the API base', () => {
+    const resolved = resolveSameOriginUrl({
+      url: 'budget-providers/1/image',
+      base: 'https://api.onespend.app/api',
+    });
+
+    expect(resolved.isSameOrigin).toBe(true);
+    expect(resolved.url).toBe('https://api.onespend.app/api/budget-providers/1/image');
+  });
+
+  test('refuses a URL of another origin', () => {
+    const resolved = resolveSameOriginUrl({
+      url: 'https://cdn.example.com/image.png',
+      base: 'https://api.onespend.app/api',
+    });
+
+    expect(resolved.isSameOrigin).toBe(false);
+  });
+
+  test('refuses a URL when there is no base', () => {
+    const resolved = resolveSameOriginUrl({ url: '/api/image', base: '' });
+
+    expect(resolved.isSameOrigin).toBe(false);
+    expect(resolved.url).toBe('/api/image');
   });
 });
 
@@ -87,6 +135,38 @@ describe('createDpopProofHeader', () => {
     });
 
     expect(proof).toBeNull();
+  });
+
+  test('retries the signing once when the signer fails transiently', async () => {
+    const createDpopProof = vi.fn()
+      .mockRejectedValueOnce(new Error('DPoP key pair not initialized'))
+      .mockResolvedValueOnce('signed-proof');
+    mockGetSSOClient.mockReturnValue({ dpopService: { createDpopProof } });
+
+    const proof = await createDpopProofHeader({
+      method: 'GET',
+      url: 'https://api.onespend.app/api/sync/full',
+      accessToken: 'raw-token',
+    });
+
+    expect(proof).toBe('signed-proof');
+    expect(createDpopProof).toHaveBeenCalledTimes(2);
+  });
+
+  test('fails soft when the signer keeps failing', async () => {
+    const createDpopProof = vi.fn(async () => {
+      throw new Error('DPoP key pair not initialized');
+    });
+    mockGetSSOClient.mockReturnValue({ dpopService: { createDpopProof } });
+
+    const proof = await createDpopProofHeader({
+      method: 'GET',
+      url: 'https://api.onespend.app/api/sync/full',
+      accessToken: 'raw-token',
+    });
+
+    expect(proof).toBeNull();
+    expect(createDpopProof).toHaveBeenCalledTimes(2);
   });
 
   test('fails soft when the client has no DPoP key pair', async () => {

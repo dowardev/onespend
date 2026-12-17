@@ -30,6 +30,22 @@ class ResolveSsoUserMiddlewareTest extends TestCase
         $this->assertStringContainsString('SSO_CLIENT_SECRET', $response->getContent());
     }
 
+    public function test_it_answers_503_when_the_client_id_is_missing(): void
+    {
+        config(['sso.client_secret' => 'a-secret', 'sso.client_id' => null]);
+
+        $ssoClient = Mockery::mock(SsoServerClient::class);
+        $ssoClient->shouldNotReceive('getUser');
+
+        $response = (new ResolveSsoUser($ssoClient))->handle(
+            $this->requestForUnresolvedUser(),
+            fn () => response('next'),
+        );
+
+        $this->assertSame(503, $response->getStatusCode());
+        $this->assertStringContainsString('SSO_CLIENT_ID', $response->getContent());
+    }
+
     public function test_it_resolves_the_user_through_the_sso_client_when_the_credential_is_configured(): void
     {
         config(['sso.client_secret' => 'a-secret', 'sso.client_id' => 'onespend-app']);
