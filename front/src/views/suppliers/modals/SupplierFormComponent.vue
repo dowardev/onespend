@@ -183,6 +183,8 @@ import { required, maxLength } from '@vuelidate/validators';
 
 import type { Supplier } from '@/controllers/suppliersController';
 import { getToken } from '@/services/tokenStorage';
+import { createDpopProofHeader, resolveSameOriginUrl } from '@/services/dpopProof';
+import { resolveApiBaseUrl } from '@/services/sync/syncConfig';
 
 
 const { t } = useLocale();
@@ -324,8 +326,22 @@ async function fetchProductImage(params: { imageUrl: string }): Promise<void> {
   if (loadedImages.has(imageUrl)) return;
   try {
     const token = await getToken();
-    const response = await fetch(imageUrl, {
-      headers: { Authorization: `Bearer ${token}` },
+    const headers: Record<string, string> = { Authorization: `Bearer ${token}` };
+    // GitHub #47: the product image is served by our own API, so the
+    // request carries the DPoP proof too. A URL that points somewhere else
+    // is not signed: the proof would be useless there and it would send a
+    // hash of the token to a third party.
+    const apiBaseUrl = await resolveApiBaseUrl();
+    // The image URL can arrive as a root relative path, so it is resolved
+    // against the API base before the origin is compared and before it is
+    // signed and fetched.
+    const resolved = resolveSameOriginUrl({ url: imageUrl, base: apiBaseUrl });
+    if (resolved.isSameOrigin) {
+      const dpopProof = await createDpopProofHeader({ method: 'GET', url: resolved.url, accessToken: token });
+      if (dpopProof) headers['DPoP'] = dpopProof;
+    }
+    const response = await fetch(resolved.url, {
+      headers,
     });
     if (!response.ok) return;
     const blob = await response.blob();

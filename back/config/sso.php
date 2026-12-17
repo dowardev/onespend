@@ -17,7 +17,25 @@ return [
 
     'dpop_iat_leeway' => 60,
 
-    'client_id' => env('SSO_CLIENT_ID', '1'),
+    // The client this backend identifies as against the SSO. It is also the
+    // client of the service channel used to resolve roles (see
+    // `client_secret` below), so its registration in the SSO has to allow
+    // the `client_credentials` grant.
+    //
+    // The default is the OneSpend client registered in the SSO. Deployments
+    // that leave SSO_CLIENT_ID unset used to run as the client "1"; they have
+    // to set SSO_CLIENT_ID explicitly to the client of their own
+    // registration, together with its secret, because that registration is
+    // the one that has to allow the `client_credentials` grant.
+    'client_id' => env('SSO_CLIENT_ID', 'onespend-app'),
+
+    // The service credential of this backend. Role resolution runs over the
+    // service channel (`client_credentials` against the SSO) instead of
+    // forwarding the user's DPoP-bound token to `/me`, which no server can
+    // satisfy: the DPoP private key only exists in the browser. The
+    // channel is mandatory, so a missing secret fails every role
+    // resolution with a configuration error (GitHub #47).
+    'client_secret' => env('SSO_CLIENT_SECRET'),
 
     'role_mappings' => [
         'admin' => ['slug' => 'admin'],

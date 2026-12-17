@@ -18,7 +18,7 @@ This guide covers deploying OneSpend on shared Apache hosting with SSH support.
 - [mise](https://mise.jdx.dev/) (recommended): the toolchain is pinned per
   project with `mise install` — PHP 8.4 (`back/mise.toml`), Node 26 and
   Java 21 (`front/mise.toml`)
-- PHP 8.2+ (8.4 is the pinned version)
+- PHP 8.3+ (8.4 is the pinned version) — `dowardev/sso-server` 0.2 requires PHP 8.3 or newer
 - Composer
 - Node.js 20+
 - pnpm
@@ -471,7 +471,10 @@ removes a lot of friction on a fresh machine or after a DB reset.
 2. `composer install` in `back/`
 3. Configure `back/.env` (DB, mail, SSO, `APP_URL`, `FRONTEND_URL`)
 4. Generate `APP_KEY` (injects the line if missing)
-5. Configure SSO credentials (`SSO_URL`, `SSO_CLIENT_ID`, `SSO_CLIENT_SECRET`)
+5. Configure SSO credentials (`SSO_URL`, `SSO_CLIENT_ID`, `SSO_CLIENT_SECRET`).
+   The client in the SSO must have a secret and allow the `client_credentials` grant: the role resolution of the backend runs over that service channel, so the backend needs `SSO_CLIENT_SECRET` to resolve the roles of a user.
+   Set `SSO_CLIENT_ID` explicitly: a deployment that leaves it unset used to run as the SSO client `1`, and the default of `back/config/sso.php` is now the OneSpend client (`onespend-app`). Both variables have to name the same registration of the SSO, the one that owns the secret and allows `client_credentials`.
+   A missing client id or secret is reported at boot (critical, once per hour) and the requests that resolve SSO users answer `503`.
 6. Run migrations (with optional DB reset + re-seed via `migrate:fresh --seed`)
 7. Configure `front/.env.development` or `front/.env.production`
 8. Build the frontend (`pnpm run build`), unless `--skip-front-build` or shared hosting

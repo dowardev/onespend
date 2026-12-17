@@ -7,6 +7,7 @@
 namespace App\Http\Middleware;
 
 use App\Models\User;
+use App\Providers\AppServiceProvider;
 use Closure;
 use Dowardev\SsoServer\Client\SsoServerClient;
 use Illuminate\Http\Request;
@@ -29,6 +30,15 @@ class ResolveSsoUser
         $user = User::find($ssoUserId);
 
         if (! $user) {
+            $configurationError = AppServiceProvider::ssoServiceChannelConfigurationError(
+                config('sso.client_secret'),
+                config('sso.client_id'),
+            );
+
+            if ($configurationError !== null) {
+                return response()->json(['message' => $configurationError], 503);
+            }
+
             $ssoUser = $this->ssoClient->getUser();
 
             if ($ssoUser) {
