@@ -8,12 +8,50 @@ namespace Tests\Unit;
 
 use App\Http\Middleware\ResolveSsoUser;
 use Dowardev\SsoServer\Client\SsoServerClient;
+use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Schema;
 use Mockery;
 use Tests\TestCase;
 
 class ResolveSsoUserMiddlewareTest extends TestCase
 {
+    /**
+     * Whether this test had to create the `users` table.
+     *
+     * The middleware resolves the user from the database, so the table has to
+     * exist. The CI runs the suite over an empty database without migrations,
+     * so the table is created here when it is missing and dropped afterwards.
+     */
+    private bool $createdUsersTable = false;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        if (! Schema::hasTable('users')) {
+            Schema::create('users', function (Blueprint $table): void {
+                $table->id();
+                $table->string('name')->nullable();
+                $table->string('user')->nullable();
+                $table->string('email')->nullable();
+                $table->string('password')->nullable();
+                $table->timestamps();
+            });
+
+            $this->createdUsersTable = true;
+        }
+    }
+
+    protected function tearDown(): void
+    {
+        if ($this->createdUsersTable) {
+            Schema::drop('users');
+        }
+
+        parent::tearDown();
+    }
+
     public function test_it_answers_503_when_the_service_credential_is_missing(): void
     {
         config(['sso.client_secret' => null, 'sso.client_id' => 'onespend-app']);
