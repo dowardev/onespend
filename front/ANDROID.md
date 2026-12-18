@@ -102,6 +102,44 @@ Build an Android App Bundle (AAB, required by Google Play)
   cd android && ./gradlew bundleRelease
 - Output: android/app/build/outputs/bundle/release/app-release.aab
 
+Publishing to Google Play from CI
+- The workflow file `.github/workflows/ci.yml` has an `android_play_publish`
+  job that builds this AAB and uploads it to the **open testing** track of
+  Google Play with `fastlane supply --track beta`.
+- It runs only on exact release tags (`vX.Y.Z`), never on prereleases
+  (`-alpha`, `-beta`, `-rc`, `-dryrun`) and never from a pull request. The
+  `production` environment requires a human review before the upload runs.
+- Promotion to production stays manual: the job never touches the production
+  track.
+- The signing material comes from GitHub secrets, not from the repo:
+  `PLAY_KEYSTORE_BASE64` (the keystore), `PLAY_KEYSTORE_PASSWORD` and the
+  variables `PLAY_KEY_ALIAS`, `PLAY_UPLOAD_KEY_SHA1`, `PLAY_UPLOAD_KEY_SHA256`
+  and `PLAY_MIN_VERSION_CODE`. `SSO_CLIENT_ID_NATIVE` is also a repository
+  variable, because the native build must ship the native client id.
+- A preflight (`.github/scripts/play-publish-preflight.sh`) checks the tag, the
+  `versionCode`, the bundle, its signer fingerprint and the service account
+  credentials before the job touches the Play API.
+- Full setup and troubleshooting: the "Google Play Store publishing" section of
+  `DEPLOY.md` in the repository root.
+
+Store listing metadata and release notes
+- The metadata lives in `front/android/app/fastlane/metadata/android/` and is
+  shared with the F-Droid channel:
+  - `en-US/` and `es/` hold the store listing copy.
+  - `changelogs/<versionCode>.txt` holds the release notes of that version.
+    The current `versionCode` (8200 for `0.82.0`) names the file.
+- The Play job does **not** upload that metadata yet. Google Play only
+  accepts `es-ES`, `es-419` and `es-US` as listing locales, and the shared
+  directory uses `es`, so uploading it as-is would fail the whole Play edit
+  and would overwrite the published listing. The bundle is sent on its own;
+  release notes are written by hand in Play Console until a Play-specific
+  metadata directory with valid locales exists.
+- The upload key registered in Play Console is not the same thing as the
+  release key used for the F-Droid APK. Play checks the signer of the uploaded
+  bundle against the upload certificate registered in Play Console, and
+  rejects the upload with "Your Android App Bundle is signed with the wrong
+  key" when they differ.
+
 Notes
 - An unsigned release build produces an APK/AAB that is neither installable
   nor publishable — signing is mandatory for distribution.
