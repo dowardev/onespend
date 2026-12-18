@@ -113,12 +113,26 @@ Publishing to Google Play from CI
   track.
 - The signing material comes from GitHub secrets, not from the repo:
   `PLAY_KEYSTORE_BASE64` (the keystore), `PLAY_KEYSTORE_PASSWORD` and the
-  variables `PLAY_KEY_ALIAS`, `PLAY_UPLOAD_KEY_SHA1`, `PLAY_UPLOAD_KEY_SHA256`
-  and `PLAY_MIN_VERSION_CODE`. `SSO_CLIENT_ID_NATIVE` is also a repository
-  variable, because the native build must ship the native client id.
+  variables `PLAY_KEY_ALIAS`, `PLAY_UPLOAD_KEY_SHA1`, `PLAY_UPLOAD_KEY_SHA256`,
+  `PLAY_MIN_VERSION_CODE` and `PLAY_EXPECTED_CLIENT_EMAIL` (the `client_email`
+  of the service account allowed to publish). `SSO_CLIENT_ID_NATIVE` is also a
+  repository variable, because the native build must ship the native client id.
+- The upload keystore is restored into the runner's temporary directory, never
+  into the worktree, and it is deleted right after the bundle is signed. The
+  job also refuses to build when `android/keystore.properties` exists, because
+  that local file takes precedence over the signing environment variables.
 - A preflight (`.github/scripts/play-publish-preflight.sh`) checks the tag, the
   `versionCode`, the bundle, its signer fingerprint and the service account
-  credentials before the job touches the Play API.
+  credentials before the job touches the Play API. The credential that fastlane
+  consumes (`SUPPLY_JSON_KEY_DATA`) is checked again right before the upload,
+  and ambient Google credentials are rejected, so the upload can never happen
+  with an account other than the documented one.
+- The preflight needs `python3`: it is what reads `front/package.json` as JSON
+  and what reads the service account JSON.
+- Retries: Play rejects a `versionCode` that is already published, so an
+  upload that failed with an ambiguous outcome is not re-run blindly. Check
+  Play Console first, and advance `PLAY_MIN_VERSION_CODE` to the published
+  `versionCode` before the next release.
 - Full setup and troubleshooting: the "Google Play Store publishing" section of
   `DEPLOY.md` in the repository root.
 

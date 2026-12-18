@@ -9,19 +9,35 @@
 #      estrictamente mayor al ultimo publicado (Play rechaza codes menores).
 #   3. El AAB existe y esta firmado con el certificado esperado (la upload key
 #      registrada en Play Console).
-#   4. Las credenciales del service account estan presentes y son JSON valido.
+#   4. Las credenciales del service account estan presentes, son JSON valido y
+#      pertenecen a la cuenta documentada.
 #
 # Cada fallo dice que esta mal y por que, con codigo de salida 1.
 #
-# Variables de entorno (todas con default sensato, pensadas para CI y local):
-#   PLAY_TAG                  tag de release, ej. v0.83.0
-#   PLAY_PACKAGE_JSON         package.json de front (default front/package.json)
-#   PLAY_MIN_VERSION_CODE     versionCode minimo aceptable (default 0)
-#   PLAY_AAB_PATH             bundle a verificar
-#   PLAY_EXPECTED_CERT_SHA1   SHA-1 del firmante esperado (obligatorio)
-#   PLAY_EXPECTED_CERT_SHA256 SHA-256 del firmante esperado (opcional)
-#   PLAY_SERVICE_ACCOUNT_JSON contenido del service account JSON (obligatorio)
-#   PLAY_KEYTOOL              binario keytool (default keytool)
+# Variables de entorno (pensadas para CI y local):
+#   PLAY_TAG                    tag de release, ej. v0.83.0 (obligatorio)
+#   PLAY_PACKAGE_JSON           package.json de front (default front/package.json)
+#   PLAY_MIN_VERSION_CODE       versionCode minimo aceptable (obligatorio, sin default:
+#                               un valor vacio es un error, nunca 0)
+#   PLAY_AAB_PATH               bundle a verificar
+#   PLAY_EXPECTED_CERT_SHA1     SHA-1 del firmante esperado (obligatorio)
+#   PLAY_EXPECTED_CERT_SHA256   SHA-256 del firmante esperado (opcional)
+#   PLAY_SERVICE_ACCOUNT_JSON   contenido del service account JSON (obligatorio)
+#   PLAY_EXPECTED_CLIENT_EMAIL  client_email del service account autorizado
+#                               (obligatorio: ata la credencial a la identidad
+#                               documentada y descarta una cuenta ajena)
+#   PLAY_KEYTOOL                binario keytool (default keytool)
+#   PLAY_PREFLIGHT_SCOPE        full (default) | credentials
+#                               'credentials' valida solo la credencial y la
+#                               identidad: sirve para revalidar la variable
+#                               exacta que fastlane va a consumir, sin repetir
+#                               la parte de tag, version y bundle.
+#   PLAY_FORBID_AMBIENT_CREDENTIALS  1 (default) | 0
+#                               En 1 falla si hay credenciales ambientales de
+#                               Google (GOOGLE_APPLICATION_CREDENTIALS o el
+#                               archivo de Application Default Credentials),
+#                               porque Supply las usaria en silencio si la
+#                               credencial explicita no llegara a consumirse.
 
 set -uo pipefail
 
@@ -37,18 +53,54 @@ PLAY_AAB_PATH="${PLAY_AAB_PATH:-front/android/app/build/outputs/bundle/release/a
 PLAY_EXPECTED_CERT_SHA1="${PLAY_EXPECTED_CERT_SHA1:-}"
 PLAY_EXPECTED_CERT_SHA256="${PLAY_EXPECTED_CERT_SHA256:-}"
 PLAY_SERVICE_ACCOUNT_JSON="${PLAY_SERVICE_ACCOUNT_JSON:-}"
+PLAY_EXPECTED_CLIENT_EMAIL="${PLAY_EXPECTED_CLIENT_EMAIL:-}"
 PLAY_KEYTOOL="${PLAY_KEYTOOL:-keytool}"
+PLAY_PREFLIGHT_SCOPE="${PLAY_PREFLIGHT_SCOPE:-full}"
+PLAY_FORBID_AMBIENT_CREDENTIALS="${PLAY_FORBID_AMBIENT_CREDENTIALS:-1}"
 
 fail() {
   echo "$script_name: ERROR: $*" >&2
   exit 1
 }
 
+case "$PLAY_PREFLIGHT_SCOPE" in
+  full | credentials) ;;
+  *) fail "PLAY_PREFLIGHT_SCOPE must be 'full' or 'credentials', got '$PLAY_PREFLIGHT_SCOPE'" ;;
+esac
+
 # Normaliza un fingerprint: sin dos puntos, en mayusculas.
 normalize_fingerprint() {
   printf '%s' "$1" | tr -d ' :' | tr '[:lower:]' '[:upper:]'
 }
 
+# ------------------------------------------------- ambient credentials
+# Supply cae en Application Default Credentials cuando no recibe credenciales
+# explicitas: si las hay en el entorno, el upload podria publicarse con una
+# identidad que nadie reviso. Con la credencial explicita atada a la identidad
+# documentada, esas credenciales ambientales sobran.
+if [ "$PLAY_FORBID_AMBIENT_CREDENTIALS" = "1" ]; then
+  if [ -n "${GOOGLE_APPLICATION_CREDENTIALS:-}" ]; then
+    fail "GOOGLE_APPLICATION_CREDENTIALS is set: ambient Google credentials would take over the upload"
+  fi
+  adc_path="${HOME:-/root}/.config/gcloud/application_default_credentials.json"
+  if [ -f "$adc_path" ]; then
+    fail "ambient Google credentials exist at '$adc_path': they would take over the upload"
+  fi
+fi
+
+# python3 es un requisito duro: sin el no se puede leer el package.json como
+# JSON ni validar el service account. Se comprueba una vez, al principio, para
+# que el fallo sea explicito y no un error raro mas adelante.
+if ! command -v python3 > /dev/null 2>&1; then
+  fail "python3 is required to read the package manifest and to validate the Play service account JSON"
+fi
+
+if [ "$PLAY_PREFLIGHT_SCOPE" = "credentials" ]; then
+  # Solo la credencial: la parte de tag, version y bundle ya se valido en el
+  # preflight completo, y aca lo que importa es la variable exacta que
+  # fastlane va a consumir.
+  :
+else
 # ---------------------------------------------------------------- tag
 if [ -z "$PLAY_TAG" ]; then
   fail "PLAY_TAG is empty: there is no release tag to publish"
@@ -64,10 +116,9 @@ fi
 
 package_version=""
 version_code=""
-if command -v python3 > /dev/null 2>&1; then
-  # python3 lee el package.json como lo que es (un JSON), no con una
-  # expresion regular sobre el texto.
-  if ! parsed=$(python3 - "$PLAY_PACKAGE_JSON" <<'PY'
+# python3 lee el package.json como lo que es (un JSON), no con una
+# expresion regular sobre el texto.
+if ! parsed=$(python3 - "$PLAY_PACKAGE_JSON" <<'PY'
 import json
 import sys
 
@@ -80,14 +131,10 @@ except Exception as error:
 
 print(data.get("version", ""), data.get("versionCode", ""))
 PY
-  ); then
-    fail "package file '$PLAY_PACKAGE_JSON' is not valid JSON"
-  fi
-  read -r package_version version_code <<< "$parsed"
+); then
+  fail "package file '$PLAY_PACKAGE_JSON' is not valid JSON"
 fi
-if [ -z "$package_version" ]; then
-  package_version=$(sed -n 's/.*"version" *: *"\([^"]*\)".*/\1/p' "$PLAY_PACKAGE_JSON" | head -n 1)
-fi
+read -r package_version version_code <<< "$parsed"
 if [ -z "$package_version" ]; then
   fail "package file '$PLAY_PACKAGE_JSON' has no version"
 fi
@@ -97,9 +144,6 @@ if [ "$package_version" != "$tag_version" ]; then
   fail "release tag '$PLAY_TAG' does not match the package version '$package_version'"
 fi
 
-if [ -z "$version_code" ]; then
-  version_code=$(sed -n 's/.*"versionCode" *: *\([0-9][0-9]*\).*/\1/p' "$PLAY_PACKAGE_JSON" | head -n 1)
-fi
 if [ -z "$version_code" ]; then
   fail "package file '$PLAY_PACKAGE_JSON' has no versionCode"
 fi
@@ -151,24 +195,42 @@ if [ -n "$PLAY_EXPECTED_CERT_SHA256" ]; then
     fail "the Android App Bundle is signed with SHA-256 $actual_sha256 but the expected certificate is $expected_sha256"
   fi
 fi
+fi
 
 # ----------------------------------------------------------- credenciales
+# Esta parte corre en los dos scopes: la credencial que fastlane consume es
+# la que tiene que estar atada a la identidad documentada, se valide lo que se
+# valide alrededor.
 if [ -z "$PLAY_SERVICE_ACCOUNT_JSON" ]; then
   fail "the Play service account JSON is empty"
+fi
+if [ -z "$PLAY_EXPECTED_CLIENT_EMAIL" ]; then
+  fail "PLAY_EXPECTED_CLIENT_EMAIL is empty: set it to the client_email of the service account allowed to publish"
 fi
 if ! printf '%s' "$PLAY_SERVICE_ACCOUNT_JSON" | python3 -c 'import json,sys; json.load(sys.stdin)' 2> /dev/null; then
   fail "the Play service account JSON is not valid JSON"
 fi
-if ! printf '%s' "$PLAY_SERVICE_ACCOUNT_JSON" | grep -q '"client_email"'; then
+
+# El service account se lee del JSON, no con un grep: la identidad que
+# publica tiene que ser exactamente la documentada.
+account_email=$(printf '%s' "$PLAY_SERVICE_ACCOUNT_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("client_email") or "")' 2> /dev/null)
+if [ -z "$account_email" ]; then
   fail "the Play service account JSON has no client_email"
 fi
-if ! printf '%s' "$PLAY_SERVICE_ACCOUNT_JSON" | grep -q '"private_key"'; then
+if [ "$account_email" != "$PLAY_EXPECTED_CLIENT_EMAIL" ]; then
+  fail "the Play service account is '$account_email' but the expected one is '$PLAY_EXPECTED_CLIENT_EMAIL'"
+fi
+
+account_key=$(printf '%s' "$PLAY_SERVICE_ACCOUNT_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("private_key") or "")' 2> /dev/null)
+if [ -z "$account_key" ]; then
   fail "the Play service account JSON has no private_key"
 fi
 
 echo "$script_name: OK"
-echo "  tag:          $PLAY_TAG"
-echo "  version:      $package_version (versionCode $version_code)"
-echo "  bundle:       $PLAY_AAB_PATH"
-echo "  signer SHA-1: $actual_sha1"
-echo "  credentials:  service account JSON present"
+echo "  credentials:  service account $account_email"
+if [ "$PLAY_PREFLIGHT_SCOPE" = "full" ]; then
+  echo "  tag:          $PLAY_TAG"
+  echo "  version:      $package_version (versionCode $version_code)"
+  echo "  bundle:       $PLAY_AAB_PATH"
+  echo "  signer SHA-1: $actual_sha1"
+fi

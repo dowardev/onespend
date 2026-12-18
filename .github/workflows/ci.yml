@@ -623,14 +623,19 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       # La keystore de upload llega como secret (base64) y se materializa
-      # solo en el runner, nunca en el repo.
+      # FUERA del worktree, en el directorio temporal del runner: ningun paso
+      # posterior puede arrastrar el material de firma con el arbol de trabajo.
       - name: Restore the upload keystore
         env:
           PLAY_KEYSTORE_BASE64: ${{ secrets.PLAY_KEYSTORE_BASE64 }}
         run: |
+          set -euo pipefail
           umask 077
-          printf '%s' "$PLAY_KEYSTORE_BASE64" | base64 -d > front/android/onespend-upload.keystore
-          test -s front/android/onespend-upload.keystore
+          keystore_path="$RUNNER_TEMP/onespend-upload.keystore"
+          printf '%s' "$PLAY_KEYSTORE_BASE64" | base64 -d > "$keystore_path"
+          test -s "$keystore_path"
+          chmod 600 "$keystore_path"
+          echo "the upload keystore was restored outside the worktree"
 
       # `build:native` (no `build`) porque el cliente SSO nativo es distinto
       # del web: el server valida redirect_url por match exacto.
@@ -652,13 +657,39 @@ jobs:
         working-directory: front
         run: npx cap sync android
 
+      # La firma del release se resuelve por variables de entorno
+      # (KEYSTORE_FILE / KEYSTORE_PASSWORD / KEY_ALIAS). El
+      # `front/android/keystore.properties` local (gitignored) tiene prioridad
+      # sobre ellas, asi que si estuviera presente en el runner la firma
+      # seria la de ese archivo y no la de la upload key. En CI no debe
+      # existir: si existe, la build no seria deterministica.
+      - name: Assert the signing inputs are deterministic
+        run: |
+          set -euo pipefail
+          if [ -f front/android/keystore.properties ]; then
+            echo "::error::front/android/keystore.properties exists and would override the CI signing inputs" >&2
+            exit 1
+          fi
+
       - name: Build the signed Android App Bundle
         working-directory: front/android
         env:
-          KEYSTORE_FILE: onespend-upload.keystore
+          KEYSTORE_FILE: ${{ runner.temp }}/onespend-upload.keystore
           KEYSTORE_PASSWORD: ${{ secrets.PLAY_KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ vars.PLAY_KEY_ALIAS }}
         run: ./gradlew bundleRelease --no-daemon
+
+      # El material de firma ya no hace falta: se borra antes del preflight y
+      # del upload, para que ningun paso posterior lo tenga en disco. Las
+      # variables de signing tampoco llegan al upload: son entorno de un solo
+      # paso, y aqui se limpian de forma explicita.
+      - name: Remove the signing material
+        run: |
+          set -euo pipefail
+          rm -f "$RUNNER_TEMP/onespend-upload.keystore"
+          test ! -e "$RUNNER_TEMP/onespend-upload.keystore"
+          unset KEYSTORE_FILE KEYSTORE_PASSWORD KEY_ALIAS
+          echo "the signing material is out of the worktree and out of the environment"
 
       # Gate antes de la API de Play: tag exacta, version coherente,
       # versionCode mayor al publicado, bundle firmado con la clave esperada
@@ -670,6 +701,7 @@ jobs:
           PLAY_EXPECTED_CERT_SHA1: ${{ vars.PLAY_UPLOAD_KEY_SHA1 }}
           PLAY_EXPECTED_CERT_SHA256: ${{ vars.PLAY_UPLOAD_KEY_SHA256 }}
           PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          PLAY_EXPECTED_CLIENT_EMAIL: ${{ vars.PLAY_EXPECTED_CLIENT_EMAIL }}
           PLAY_MIN_VERSION_CODE: ${{ vars.PLAY_MIN_VERSION_CODE }}
         run: bash .github/scripts/play-publish-preflight.sh
 
@@ -689,10 +721,32 @@ jobs:
       # completa de Play (y ademas pisaria el listing ya publicado). Las
       # release notes por version quedan para un metadata path propio de
       # Play; ver DEPLOY.md.
+      # La credencial que fastlane va a consumir se valida aqui, con la misma
+      # variable de entorno que usa el upload (`SUPPLY_JSON_KEY_DATA`), y no
+      # con la del paso anterior. Asi queda atada a la identidad documentada:
+      # si la credencial no esta, o no es la identidad esperada, el job falla
+      # antes de tocar la API de Play en vez de caer en silencio al fallback
+      # de Application Default Credentials.
+      - name: Verify the upload credential
+        env:
+          SUPPLY_JSON_KEY_DATA: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          PLAY_EXPECTED_CLIENT_EMAIL: ${{ vars.PLAY_EXPECTED_CLIENT_EMAIL }}
+        run: |
+          set -euo pipefail
+          if [ -z "${SUPPLY_JSON_KEY_DATA:-}" ]; then
+            echo "::error::SUPPLY_JSON_KEY_DATA is empty: the upload would fall back to ambient Google credentials" >&2
+            exit 1
+          fi
+          PLAY_PREFLIGHT_SCOPE=credentials \
+            PLAY_SERVICE_ACCOUNT_JSON="$SUPPLY_JSON_KEY_DATA" \
+            PLAY_EXPECTED_CLIENT_EMAIL="$PLAY_EXPECTED_CLIENT_EMAIL" \
+            bash .github/scripts/play-publish-preflight.sh
+
       - name: Upload the bundle to the open testing track
         env:
           SUPPLY_JSON_KEY_DATA: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
         run: |
+          set -euo pipefail
           gem install fastlane -v 2.243.0 --no-document
           version_name=$(node -p "require('./front/package.json').version")
           test -n "$version_name"

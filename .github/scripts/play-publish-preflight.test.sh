@@ -102,6 +102,7 @@ echo "oneSpend" > "$work_dir/payload.txt"
 
 
 service_account='{"type":"service_account","client_email":"play@oneSpend.iam.gserviceaccount.com","private_key":"-----BEGIN PRIVATE KEY-----\nfake\n-----END PRIVATE KEY-----\n"}'
+service_account_email="play@oneSpend.iam.gserviceaccount.com"
 
 # ------------------------------------------------------------------- cases
 
@@ -122,6 +123,7 @@ run_case() {
     PLAY_EXPECTED_CERT_SHA1="$fixture_sha1" \
     PLAY_EXPECTED_CERT_SHA256="$fixture_sha256" \
     PLAY_SERVICE_ACCOUNT_JSON="$service_account" \
+    PLAY_EXPECTED_CLIENT_EMAIL="$service_account_email" \
     "$@" \
     bash "$script" 2>&1)
   local code=$?
@@ -175,7 +177,8 @@ run_case "no-expected-cert" 1 "PLAY_EXPECTED_CERT_SHA1 is empty" PLAY_EXPECTED_C
 run_case "empty-credentials" 1 "service account JSON is empty" PLAY_SERVICE_ACCOUNT_JSON=""
 run_case "invalid-credentials" 1 "is not valid JSON" PLAY_SERVICE_ACCOUNT_JSON="not json"
 run_case "credentials-without-email" 1 "has no client_email" PLAY_SERVICE_ACCOUNT_JSON='{"private_key":"x"}'
-run_case "credentials-without-key" 1 "has no private_key" PLAY_SERVICE_ACCOUNT_JSON='{"client_email":"a@b.c"}'
+run_case "credentials-without-key" 1 "has no private_key" \
+  PLAY_SERVICE_ACCOUNT_JSON='{"client_email":"a@b.c"}' PLAY_EXPECTED_CLIENT_EMAIL="a@b.c"
 
 # The bundle has to be signed at all.
 echo "not a bundle" > "$work_dir/unsigned.aab"
@@ -192,10 +195,67 @@ run_case "invalid-package" 1 "is not valid JSON" PLAY_PACKAGE_JSON="$work_dir/br
 echo '{"name":"oneSpend","version":"0.83.0"}' > "$work_dir/no-version-code.json"
 run_case "missing-version-code" 1 "has no versionCode" PLAY_PACKAGE_JSON="$work_dir/no-version-code.json"
 
+# --------------------------------------------------------- identidad
+# La credencial tiene que pertenecer a la identidad documentada: un
+# service account equivocado publicaria con una cuenta que nadie reviso.
+run_case "identity-mismatch" 1 "but the expected one is" \
+  PLAY_EXPECTED_CLIENT_EMAIL="someone-else@oneSpend.iam.gserviceaccount.com"
+
+# Sin identidad esperada no hay con que comparar: el preflight no puede
+# afirmar que la credencial sea la correcta.
+run_case "missing-expected-identity" 1 "PLAY_EXPECTED_CLIENT_EMAIL is empty" \
+  PLAY_EXPECTED_CLIENT_EMAIL=""
+
+# ------------------------------------------------- ambient credentials
+# Supply cae en Application Default Credentials cuando no recibe credenciales
+# explicitas: si el runner las tiene, el upload podria salir con otra
+# identidad. El preflight las rechaza.
+run_case "ambient-credentials-env" 1 "would take over the upload" \
+  GOOGLE_APPLICATION_CREDENTIALS="$work_dir/ambient.json"
+
+mkdir -p "$work_dir/fake-home/.config/gcloud"
+echo '{}' > "$work_dir/fake-home/.config/gcloud/application_default_credentials.json"
+run_case "ambient-credentials-file" 1 "would take over the upload" \
+  HOME="$work_dir/fake-home"
+
+# ----------------------------------------------------------- python3
+# python3 es un requisito duro, no una dependencia opcional: sin el, el
+# preflight tiene que decirselo, no fallar con un error raro mas adelante.
+#
+# El PATH conserva bash y las coreutils habituales pero no python3, para que
+# el script pueda correr y reportar el requisito que falta.
+mkdir -p "$work_dir/no-python3"
+for tool in bash grep sed tr head cat env; do
+  tool_path=$(command -v "$tool") || continue
+  ln -sf "$tool_path" "$work_dir/no-python3/$tool"
+done
+run_case "missing-python3" 1 "python3 is required" PATH="$work_dir/no-python3"
+
+# ------------------------------------------------------------- scopes
+# El scope 'credentials' valida solo la credencial: la parte de tag, version
+# y bundle ya se valido en el preflight completo.
+run_case "credentials-scope-ok" 0 "play-publish-preflight: OK" \
+  PLAY_PREFLIGHT_SCOPE="credentials" PLAY_TAG=""
+
+# Con una identidad que no coincide, el scope de credenciales tambien falla.
+run_case "credentials-scope-identity-mismatch" 1 "but the expected one is" \
+  PLAY_PREFLIGHT_SCOPE="credentials" \
+  PLAY_EXPECTED_CLIENT_EMAIL="someone-else@oneSpend.iam.gserviceaccount.com"
+
+# Un scope desconocido es un error de wiring, no algo que se ignore en
+# silencio.
+run_case "invalid-scope" 1 "PLAY_PREFLIGHT_SCOPE must be" \
+  PLAY_PREFLIGHT_SCOPE="whatever"
+
 # ------------------------------------------------------------ workflow wiring
 
 # The workflow that calls the script must pass the credentials and the target:
 # a typo in a variable name would only surface at upload time otherwise.
+#
+# The check is strict: it looks at the `android_play_publish` job block and
+# requires every mandatory variable to be mapped there, with the exact value.
+# A grep over the whole file would accept a name that only appears in
+# another job or only in a comment, which is exactly the failure to avoid.
 workflows_dir="$script_dir/../workflows"
 workflow_file=""
 for candidate in "$workflows_dir"/*.yml; do
@@ -209,16 +269,28 @@ if [ -z "$workflow_file" ]; then
   echo "FAIL workflow-wiring: no workflow calls play-publish-preflight.sh"
   failed=$((failed + 1))
 else
-  missing=""
-  for var in PLAY_TAG PLAY_AAB_PATH PLAY_EXPECTED_CERT_SHA1 PLAY_SERVICE_ACCOUNT_JSON PLAY_MIN_VERSION_CODE; do
-    grep -q "$var" "$workflow_file" || missing="$missing $var"
-  done
-  if [ -n "$missing" ]; then
-    echo "FAIL workflow-wiring: the workflow does not pass:$missing"
+  job_block=$(awk '
+    /^  android_play_publish:/ { in_job = 1 }
+    in_job && /^  [a-zA-Z0-9_-]+:/ && !/^  android_play_publish:/ { in_job = 0 }
+    in_job { print }
+  ' "$workflow_file")
+
+  if [ -z "$job_block" ]; then
+    echo "FAIL workflow-wiring: the workflow has no android_play_publish job"
     failed=$((failed + 1))
   else
-    echo "ok   workflow-wiring"
-    passed=$((passed + 1))
+    missing=""
+    for var in PLAY_TAG PLAY_AAB_PATH PLAY_EXPECTED_CERT_SHA1 PLAY_SERVICE_ACCOUNT_JSON \
+      PLAY_EXPECTED_CLIENT_EMAIL PLAY_MIN_VERSION_CODE; do
+      printf '%s' "$job_block" | grep -q "^ *\($var\):" || missing="$missing $var"
+    done
+    if [ -n "$missing" ]; then
+      echo "FAIL workflow-wiring: the android_play_publish job does not map:$missing"
+      failed=$((failed + 1))
+    else
+      echo "ok   workflow-wiring"
+      passed=$((passed + 1))
+    fi
   fi
 fi
 
@@ -238,7 +310,30 @@ if [ -n "$workflow_file" ]; then
   mapping_case "wiring-bundle" "PLAY_AAB_PATH:"
   mapping_case "wiring-cert" "PLAY_EXPECTED_CERT_SHA1:"
   mapping_case "wiring-credentials" "PLAY_SERVICE_ACCOUNT_JSON: \${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}"
+  mapping_case "wiring-identity" "PLAY_EXPECTED_CLIENT_EMAIL: \${{ vars.PLAY_EXPECTED_CLIENT_EMAIL }}"
   mapping_case "wiring-min-version" "PLAY_MIN_VERSION_CODE:"
+
+  # The signing material is materialized outside the worktree and deleted
+  # before the upload: if it comes back into the tree, a later step could
+  # carry it along (artifacts, caches, logs).
+  mapping_case "wiring-keystore-outside-worktree" "\${{ runner.temp }}/onespend-upload.keystore"
+  mapping_case "wiring-keystore-cleanup" "Remove the signing material"
+  mapping_case "wiring-signing-deterministic" "Assert the signing inputs are deterministic"
+
+  # The credential fastlane consumes is revalidated before the upload, with the
+  # same environment variable the upload uses.
+  mapping_case "wiring-credential-verify" "Verify the upload credential"
+  mapping_case "wiring-supply-json-key-data" "SUPPLY_JSON_KEY_DATA: \${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}"
+
+  # The preflight must not run with ambient Google credentials around: if
+  # there were any, Supply would use them silently.
+  if grep -q "GOOGLE_APPLICATION_CREDENTIALS" "$workflow_file"; then
+    echo "FAIL wiring-no-ambient-credentials: the workflow mentions GOOGLE_APPLICATION_CREDENTIALS"
+    failed=$((failed + 1))
+  else
+    echo "ok   wiring-no-ambient-credentials"
+    passed=$((passed + 1))
+  fi
 fi
 
 echo
