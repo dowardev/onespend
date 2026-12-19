@@ -2,11 +2,13 @@
 # Tests for .github/scripts/play-publish-preflight.sh.
 #
 # The preflight gates the Google Play upload, so the test builds a real signed
-# jar (with a temporary keystore) and asserts that the script reports the right
-# cause for each failure the Play upload can hit: a prerelease tag, a tag that
-# does not match the package, a versionCode that is not greater than the last
-# published one, a missing bundle, a bundle signed with the wrong key, and
-# missing or malformed credentials.
+# jar (with a temporary keystore) that also carries a real AAB manifest
+# (protobuf, as the bundle format does) and asserts that the script reports
+# the right cause for each failure the Play upload can hit: a prerelease tag,
+# a tag that does not match the package, a versionCode that is not greater
+# than the last published one, a bundle whose manifest disagrees with the
+# package, a missing bundle, a bundle signed with the wrong key, and missing
+# or malformed credentials.
 #
 # Run it from the repository root:  bash .github/scripts/play-publish-preflight.test.sh
 
@@ -20,6 +22,10 @@ trap 'rm -rf "$work_dir"' EXIT
 
 passed=0
 failed=0
+
+skip() {
+  echo "skip $1"
+}
 
 # ------------------------------------------------------------------ fixtures
 
@@ -53,26 +59,111 @@ keytool -genkeypair \
   exit 1
 }
 
-sign_jar() {
-  local out="$1"
-  local payload="$work_dir/payload.txt"
-  echo "oneSpend" > "$payload"
-  (cd "$work_dir" && jar cf "$out" payload.txt) > /dev/null 2>&1
-  (cd "$work_dir" && jarsigner -keystore "$keystore" -storepass "$key_password" \
+# The manifest of a real AAB is a protobuf binary, not XML. The fixture
+# builds the same structure the bundler produces: a root element with the
+# attributes versionCode and versionName.
+make_manifest() {
+  local path="$1" version_code="$2" version_name="$3"
+  python3 - "$path" "$version_code" "$version_name" <<'PY'
+import sys
+
+path, version_code, version_name = sys.argv[1], sys.argv[2], sys.argv[3]
+namespace = b"http://schemas.android.com/apk/res/android"
+
+
+def varint(value):
+    out = bytearray()
+    while True:
+        byte = value & 0x7F
+        value >>= 7
+        if value:
+            out.append(byte | 0x80)
+        else:
+            out.append(byte)
+            return bytes(out)
+
+
+def bytes_field(number, payload):
+    return varint((number << 3) | 2) + varint(len(payload)) + payload
+
+
+def varint_field(number, value):
+    return varint((number << 3) | 0) + varint(value)
+
+
+def attribute(name, value):
+    parts = [
+        bytes_field(1, namespace),
+        bytes_field(2, name.encode()),
+        bytes_field(3, value.encode()),
+    ]
+    try:
+        typed = int(value)
+    except ValueError:
+        typed = None
+    if typed is not None:
+        parts.append(bytes_field(6, bytes_field(7, varint_field(6, typed))))
+    return b"".join(parts)
+
+
+element = (
+    bytes_field(3, b"manifest")
+    + bytes_field(4, attribute("versionCode", version_code))
+    + bytes_field(4, attribute("versionName", version_name))
+)
+
+with open(path, "wb") as handle:
+    handle.write(bytes_field(1, element))
+PY
+  if [ ! -s "$path" ]; then
+    echo "FAIL fixtures: could not build the AAB manifest fixture"
+    exit 1
+  fi
+}
+
+package_dir="$work_dir/pkg"
+mkdir -p "$package_dir/base/manifest"
+echo "oneSpend" > "$package_dir/payload.txt"
+
+sign_dir() {
+  local out="$1" source="$2"
+  local entries=()
+  [ -d "$source/base" ] && entries+=("base")
+  entries+=("payload.txt")
+  (cd "$source" && jar cf "$out" "${entries[@]}") > /dev/null 2>&1
+  (cd "$source" && jarsigner -keystore "$keystore" -storepass "$key_password" \
     -keypass "$key_password" "$out" "$key_alias") > /dev/null 2>&1
 }
 
-signed_jar="$work_dir/signed.aab"
-sign_jar "$signed_jar"
+# The fixture bundle: a signed jar that carries a real AAB manifest.
+make_manifest "$package_dir/base/manifest/AndroidManifest.xml" "8300" "0.83.0"
+signed_aab="$work_dir/signed.aab"
+sign_dir "$signed_aab" "$package_dir"
 
-if [ ! -s "$signed_jar" ]; then
+# A signed bundle whose manifest declares another versionCode: the package
+# says 8300, the bundle says 8200.
+other_package_dir="$work_dir/pkg-other"
+mkdir -p "$other_package_dir/base/manifest"
+echo "oneSpend" > "$other_package_dir/payload.txt"
+make_manifest "$other_package_dir/base/manifest/AndroidManifest.xml" "8200" "0.82.0"
+other_version_aab="$work_dir/other-version.aab"
+sign_dir "$other_version_aab" "$other_package_dir"
+
+# A signed bundle without a manifest: not a bundle at all.
+plain_package_dir="$work_dir/pkg-plain"
+mkdir -p "$plain_package_dir"
+echo "oneSpend" > "$plain_package_dir/payload.txt"
+signed_jar="$work_dir/signed-plain.aab"
+sign_dir "$signed_jar" "$plain_package_dir"
+
+if [ ! -s "$signed_aab" ]; then
   echo "FAIL fixtures: could not create the signed test bundle"
   exit 1
 fi
 
 # The fingerprints of the fixture certificate, read the same way the preflight
 # reads them.
-cert_output=$(keytool -printcert -jarfile "$signed_jar" 2>&1)
+cert_output=$(keytool -printcert -jarfile "$signed_aab" 2>&1)
 fixture_sha1=$(printf '%s\n' "$cert_output" | grep -m 1 'SHA1:' | sed 's/.*SHA1: *//' | tr -d ' :' | tr '[:lower:]' '[:upper:]')
 fixture_sha256=$(printf '%s\n' "$cert_output" | grep -m 1 'SHA256:' | sed 's/.*SHA256: *//' | tr -d ' :' | tr '[:lower:]' '[:upper:]')
 
@@ -100,9 +191,44 @@ echo "oneSpend" > "$work_dir/payload.txt"
 (cd "$work_dir" && jarsigner -keystore "$other_keystore" -storepass "$other_password" \
   -keypass "$other_password" "$other_jar" "other") > /dev/null 2>&1
 
-
-service_account='{"type":"service_account","client_email":"play@oneSpend.iam.gserviceaccount.com","private_key":"-----BEGIN PRIVATE KEY-----\nfake\n-----END PRIVATE KEY-----\n"}'
+# The service account fixture carries a real RSA private key: the preflight
+# validates that the key is usable, not only that the JSON parses.
 service_account_email="play@oneSpend.iam.gserviceaccount.com"
+if command -v openssl > /dev/null 2>&1; then
+  openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 \
+    -out "$work_dir/sa-key.pem" > /dev/null 2>&1
+  service_account=$(python3 - "$work_dir/sa-key.pem" "$service_account_email" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as handle:
+    key = handle.read()
+
+print(json.dumps({
+    "type": "service_account",
+    "client_email": sys.argv[2],
+    "private_key": key,
+}))
+PY
+)
+else
+  service_account='{"type":"service_account","client_email":"play@oneSpend.iam.gserviceaccount.com","private_key":"-----BEGIN PRIVATE KEY-----\nfake\n-----END PRIVATE KEY-----\n"}'
+fi
+
+# A repository with release history, so the published versionCode can be
+# deduced from the tags and not only from the manual variable.
+history_repo="$work_dir/history"
+mkdir -p "$history_repo/front"
+make_package_json "$history_repo/front/package.json" "0.82.0" "8200"
+git -C "$history_repo" init -q
+git -C "$history_repo" -c user.email=preflight@example.com \
+  -c user.name="Preflight Test" add -A
+git -C "$history_repo" -c user.email=preflight@example.com \
+  -c user.name="Preflight Test" commit -q -m "release 0.82.0"
+git -C "$history_repo" tag v0.82.0
+
+# A package manifest whose versionCode is below the published one.
+make_package_json "$work_dir/package-old-code.json" "0.83.0" "8200"
 
 # ------------------------------------------------------------------- cases
 
@@ -119,11 +245,12 @@ run_case() {
     PLAY_TAG="v0.83.0" \
     PLAY_PACKAGE_JSON="$package_json" \
     PLAY_MIN_VERSION_CODE="8200" \
-    PLAY_AAB_PATH="$signed_jar" \
+    PLAY_AAB_PATH="$signed_aab" \
     PLAY_EXPECTED_CERT_SHA1="$fixture_sha1" \
     PLAY_EXPECTED_CERT_SHA256="$fixture_sha256" \
     PLAY_SERVICE_ACCOUNT_JSON="$service_account" \
     PLAY_EXPECTED_CLIENT_EMAIL="$service_account_email" \
+    PLAY_VERIFY_WITH_PLAY="off" \
     "$@" \
     bash "$script" 2>&1)
   local code=$?
@@ -205,6 +332,37 @@ run_case "fractional-version-code" 1 "versionCode" PLAY_PACKAGE_JSON="$work_dir/
 echo '{"name":"oneSpend","version":"0.83.0","versionCode":"8300"}' > "$work_dir/string-version-code.json"
 run_case "string-version-code" 1 "versionCode" PLAY_PACKAGE_JSON="$work_dir/string-version-code.json"
 
+# ------------------------------------------- el bundle tiene que coincidir
+# El versionCode que se sube es el del bundle. Si el manifest del AAB y el
+# package.json no coinciden, se sube una version distinta de la revisada.
+run_case "bundle-version-code-mismatch" 1 "the built bundle declares versionCode 8200" \
+  PLAY_AAB_PATH="$other_version_aab"
+
+# Un bundle sin manifest no es un bundle: no se puede atar a la version.
+run_case "bundle-without-manifest" 1 "has no readable manifest" PLAY_AAB_PATH="$signed_jar"
+
+# ------------------------------------ piso publicado deduced del historial
+# La variable manual no es la unica fuente del piso: si quedo vieja, el
+# historial de releases del repositorio sigue diciendo cual fue el ultimo
+# versionCode publicado, y un versionCode repetido no pasa.
+run_case "published-floor-from-history" 1 "is not greater than the last published versionCode 8200" \
+  PLAY_PACKAGE_JSON="$work_dir/package-old-code.json" \
+  PLAY_MIN_VERSION_CODE="8000" \
+  PLAY_REPO_ROOT="$history_repo" \
+  PLAY_PACKAGE_JSON_REL="front/package.json"
+
+# Con el historial disponible, un versionCode nuevo si pasa aunque la variable
+# manual este vieja.
+run_case "published-floor-from-history-ok" 0 "play-publish-preflight: OK" \
+  PLAY_MIN_VERSION_CODE="8000" \
+  PLAY_REPO_ROOT="$history_repo" \
+  PLAY_PACKAGE_JSON_REL="front/package.json"
+
+# Sin historial (un checkout sin tags, o un directorio que no es un repo) el
+# preflight sigue funcionando con la variable manual.
+run_case "published-floor-without-history" 0 "play-publish-preflight: OK" \
+  PLAY_REPO_ROOT="$work_dir/not-a-repository"
+
 # --------------------------------------------------------- identidad
 # La credencial tiene que pertenecer a la identidad documentada: un
 # service account equivocado publicaria con una cuenta que nadie reviso.
@@ -216,26 +374,192 @@ run_case "identity-mismatch" 1 "but the expected one is" \
 run_case "missing-expected-identity" 1 "PLAY_EXPECTED_CLIENT_EMAIL is empty" \
   PLAY_EXPECTED_CLIENT_EMAIL=""
 
+# ------------------------------------------ clave privada utilizable
+# Con una clave privada truncada el upload falla al firmar el JWT, en la API,
+# con un error que no dice cual fue el problema.
+if command -v openssl > /dev/null 2>&1; then
+  run_case "unusable-private-key" 1 "not a usable private key" \
+    PLAY_SERVICE_ACCOUNT_JSON='{"type":"service_account","client_email":"play@oneSpend.iam.gserviceaccount.com","private_key":"-----BEGIN PRIVATE KEY-----\nnot-a-key\n-----END PRIVATE KEY-----\n"}'
+else
+  skip "unusable-private-key (openssl is not available)"
+fi
+
 # ------------------------------------------------- ambient credentials
-# Supply cae en Application Default Credentials cuando no recibe credenciales
-# explicitas: si el runner las tiene, el upload podria salir con otra
-# identidad. El preflight las rechaza.
-run_case "ambient-credentials-env" 1 "would take over the upload" \
+# Supply usa la credencial explicita (SUPPLY_JSON_KEY_DATA) y esa tiene
+# precedencia sobre Application Default Credentials: la presencia de
+# credenciales ambientales se reporta, pero no bloquea el upload.
+run_case "ambient-credentials-env" 0 "ambient Google credentials are present" \
   GOOGLE_APPLICATION_CREDENTIALS="$work_dir/ambient.json"
+
+# The keytool of the environment can be a version manager shim, and a shim
+# needs its own HOME to find the JDK it wraps: the case that changes HOME
+# (an ambient credential in ~/.config/gcloud) needs the real binary.
+keytool_bin=""
+for candidate in /home/dowardev/.local/share/mise/installs/java/latest/bin/keytool \
+  "${HOME:-}/.local/share/mise/installs/java/latest/bin/keytool"; do
+  if [ -x "$candidate" ]; then
+    keytool_bin="$candidate"
+    break
+  fi
+done
+[ -n "$keytool_bin" ] || keytool_bin="$(command -v keytool || true)"
 
 mkdir -p "$work_dir/fake-home/.config/gcloud"
 echo '{}' > "$work_dir/fake-home/.config/gcloud/application_default_credentials.json"
-run_case "ambient-credentials-file" 1 "would take over the upload" \
-  HOME="$work_dir/fake-home"
+run_case "ambient-credentials-file" 0 "ambient Google credentials are present" \
+  HOME="$work_dir/fake-home" PLAY_KEYTOOL="$keytool_bin"
 
-# El switch es 1 o 0, nada mas: un valor mal escrito tiene que dar un error
-# de configuracion, no apagar la proteccion en silencio.
-run_case "invalid-forbid-ambient-switch" 1 "PLAY_FORBID_AMBIENT_CREDENTIALS must be" \
-  PLAY_FORBID_AMBIENT_CREDENTIALS="true"
+# En modo estricto si bloquean: es una decision, no un error.
+run_case "ambient-credentials-strict" 1 "would take over the upload" \
+  PLAY_AMBIENT_CREDENTIALS="strict" \
+  GOOGLE_APPLICATION_CREDENTIALS="$work_dir/ambient.json"
 
-# Un valor explicito 0 deja pasar la proteccion: es una decision, no un error.
-run_case "forbid-ambient-switch-disabled" 0 "play-publish-preflight: OK" \
-  PLAY_FORBID_AMBIENT_CREDENTIALS="0"
+# Apagadas no se revisan.
+run_case "ambient-credentials-off" 0 "play-publish-preflight: OK" \
+  PLAY_AMBIENT_CREDENTIALS="off" \
+  GOOGLE_APPLICATION_CREDENTIALS="$work_dir/ambient.json"
+
+# La politica es una de tres: un valor mal escrito tiene que dar un error de
+# configuracion, no dejar la proteccion en un estado que nadie pidio.
+run_case "invalid-ambient-policy" 1 "PLAY_AMBIENT_CREDENTIALS must be" \
+  PLAY_AMBIENT_CREDENTIALS="true"
+
+# Igual para la verificacion contra la API de Play.
+run_case "invalid-play-verification-policy" 1 "PLAY_VERIFY_WITH_PLAY must be" \
+  PLAY_VERIFY_WITH_PLAY="maybe"
+
+# ---------------------------------------- verificacion contra la API de Play
+# Un servidor local que imita los dos endpoints de Google: el que cambia un
+# JWT por un token y el que devuelve los tracks de la app. Permite probar el
+# probe sin red y sin credenciales reales.
+fake_play="$work_dir/fake_play.py"
+cat > "$fake_play" <<'PY'
+import json
+import sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+MODE = sys.argv[1]
+PORT_FILE = sys.argv[2]
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def reply(self, code, payload):
+        body = json.dumps(payload).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", 0))
+        self.rfile.read(length)
+        if MODE == "invalid-grant":
+            self.reply(400, {"error": "invalid_grant"})
+            return
+        self.reply(200, {"access_token": "fake-access-token", "expires_in": 3600})
+
+    def do_GET(self):
+        if MODE == "forbidden":
+            self.reply(403, {"error": {"message": "the caller does not have permission"}})
+            return
+        if MODE == "not-found":
+            self.reply(404, {"error": {"message": "the application was not found"}})
+            return
+        codes = "8300" if MODE == "published-8300" else "8200"
+        self.reply(200, {"tracks": [
+            {"track": "internal", "releases": [{"status": "completed", "versionCodes": ["8100"]}]},
+            {"track": "beta", "releases": [{"status": "completed", "versionCodes": [codes]}]},
+        ]})
+
+
+server = HTTPServer(("127.0.0.1", 0), Handler)
+with open(PORT_FILE, "w", encoding="utf-8") as handle:
+    handle.write(str(server.server_port))
+server.serve_forever()
+PY
+
+fake_pid=""
+fake_base=""
+
+start_fake_play() {
+  local mode="$1"
+  local port_file="$work_dir/fake-port-$mode"
+  rm -f "$port_file"
+  python3 "$fake_play" "$mode" "$port_file" > /dev/null 2>&1 &
+  fake_pid=$!
+  local waited=0
+  while [ ! -s "$port_file" ] && [ "$waited" -lt 200 ]; do
+    sleep 0.05
+    waited=$((waited + 1))
+  done
+  [ -s "$port_file" ] || return 1
+  fake_base="http://127.0.0.1:$(cat "$port_file")"
+  return 0
+}
+
+stop_fake_play() {
+  if [ -n "$fake_pid" ]; then
+    kill "$fake_pid" > /dev/null 2>&1
+    fake_pid=""
+  fi
+}
+
+if command -v openssl > /dev/null 2>&1 && start_fake_play ok; then
+  # El probe autentica y el preflight toma el estado real de la publicacion
+  # como piso: el versionCode 8200 esta vivo en Play, asi que un paquete con
+  # 8300 se publica, pero con la variable manual en 8200 no seria
+  # suficiente.
+  run_case "play-state-ok" 0 "live versionCode 8200" \
+    PLAY_VERIFY_WITH_PLAY="required" \
+    PLAY_TOKEN_URL="$fake_base/token" \
+    PLAY_PLAY_API_URL="$fake_base/androidpublisher/v3/applications" \
+    PLAY_MIN_VERSION_CODE="8000"
+
+  # El estado vivo de Play manda sobre la variable manual: si Play ya tiene
+  # 8300, un paquete con 8300 no se puede volver a publicar aunque la
+  # variable diga 8000.
+  stop_fake_play
+  start_fake_play published-8300
+  run_case "play-state-raises-the-floor" 1 "is not greater than the last published versionCode 8300" \
+    PLAY_VERIFY_WITH_PLAY="required" \
+    PLAY_TOKEN_URL="$fake_base/token" \
+    PLAY_PLAY_API_URL="$fake_base/androidpublisher/v3/applications" \
+    PLAY_MIN_VERSION_CODE="8000"
+
+  # La credencial tiene que autenticar: una cuenta deshabilitada o una clave
+  # que ya no es de esa cuenta falla en el preflight, no en la API de Play.
+  stop_fake_play
+  start_fake_play invalid-grant
+  run_case "play-auth-rejected" 1 "could not be verified against Google Play" \
+    PLAY_VERIFY_WITH_PLAY="required" \
+    PLAY_TOKEN_URL="$fake_base/token" \
+    PLAY_PLAY_API_URL="$fake_base/androidpublisher/v3/applications"
+
+  # Autenticar no alcanza: la cuenta tiene que tener permiso sobre la app.
+  stop_fake_play
+  start_fake_play forbidden
+  run_case "play-access-denied" 1 "could not be verified against Google Play" \
+    PLAY_VERIFY_WITH_PLAY="required" \
+    PLAY_TOKEN_URL="$fake_base/token" \
+    PLAY_PLAY_API_URL="$fake_base/androidpublisher/v3/applications"
+
+  # Una app que la cuenta no ve es un error de configuracion, no un
+  # permisos que se pueden pedir despues.
+  stop_fake_play
+  start_fake_play not-found
+  run_case "play-app-not-found" 1 "could not be verified against Google Play" \
+    PLAY_VERIFY_WITH_PLAY="required" \
+    PLAY_TOKEN_URL="$fake_base/token" \
+    PLAY_PLAY_API_URL="$fake_base/androidpublisher/v3/applications"
+
+  stop_fake_play
+else
+  skip "play-state-* (openssl is not available or the fake server did not start)"
+fi
 
 # ----------------------------------------------------------- python3
 # python3 es un requisito duro, no una dependencia opcional: sin el, el
@@ -249,6 +573,11 @@ for tool in bash grep sed tr head cat env; do
   ln -sf "$tool_path" "$work_dir/no-python3/$tool"
 done
 run_case "missing-python3" 1 "python3 is required" PATH="$work_dir/no-python3"
+
+# -------------------------------------------------------- anotaciones
+# En CI el fallo tiene que salir como anotacion del run, no solo como log
+# del paso: un error que solo existe en el log se pierde de vista.
+run_case "github-annotation" 1 "::error::" GITHUB_ACTIONS="true" PLAY_TAG="v0.83.0-rc.1"
 
 # ------------------------------------------------------------- scopes
 # El scope 'credentials' valida solo la credencial: la parte de tag, version
@@ -284,24 +613,29 @@ for candidate in "$workflows_dir"/*.yml; do
     break
   fi
 done
+
+job_block() {
+  awk -v job="$1" '
+    $0 ~ "^  " job ":" { in_job = 1 }
+    in_job && /^  [a-zA-Z0-9_-]+:/ && $0 !~ "^  " job ":" { in_job = 0 }
+    in_job { print }
+  ' "$workflow_file"
+}
+
 if [ -z "$workflow_file" ]; then
   echo "FAIL workflow-wiring: no workflow calls play-publish-preflight.sh"
   failed=$((failed + 1))
 else
-  job_block=$(awk '
-    /^  android_play_publish:/ { in_job = 1 }
-    in_job && /^  [a-zA-Z0-9_-]+:/ && !/^  android_play_publish:/ { in_job = 0 }
-    in_job { print }
-  ' "$workflow_file")
+  publish_block="$(job_block android_play_publish)"
 
-  if [ -z "$job_block" ]; then
+  if [ -z "$publish_block" ]; then
     echo "FAIL workflow-wiring: the workflow has no android_play_publish job"
     failed=$((failed + 1))
   else
     missing=""
     for var in PLAY_TAG PLAY_AAB_PATH PLAY_EXPECTED_CERT_SHA1 PLAY_SERVICE_ACCOUNT_JSON \
       PLAY_EXPECTED_CLIENT_EMAIL PLAY_MIN_VERSION_CODE; do
-      printf '%s' "$job_block" | grep -q "^ *\($var\):" || missing="$missing $var"
+      printf '%s' "$publish_block" | grep -q "^ *\($var\):" || missing="$missing $var"
     done
     if [ -n "$missing" ]; then
       echo "FAIL workflow-wiring: the android_play_publish job does not map:$missing"
@@ -311,13 +645,13 @@ else
       passed=$((passed + 1))
     fi
   fi
-fi
 
-if [ -n "$workflow_file" ]; then
+  # Every mapping is looked up inside the job block: a name that only appears
+  # in another job is not a wiring of this one.
   mapping_case() {
     local name="$1" expected="$2"
-    if ! grep -qF "$expected" "$workflow_file"; then
-      echo "FAIL $name: the workflow does not map $expected"
+    if ! printf '%s' "$publish_block" | grep -qF "$expected"; then
+      echo "FAIL $name: the android_play_publish job does not map $expected"
       failed=$((failed + 1))
       return
     fi
@@ -344,14 +678,90 @@ if [ -n "$workflow_file" ]; then
   mapping_case "wiring-credential-verify" "Verify the upload credential"
   mapping_case "wiring-supply-json-key-data" "SUPPLY_JSON_KEY_DATA: \${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}"
 
-  # The preflight must not run with ambient Google credentials around: if
-  # there were any, Supply would use them silently.
-  if grep -q "GOOGLE_APPLICATION_CREDENTIALS" "$workflow_file"; then
-    echo "FAIL wiring-no-ambient-credentials: the workflow mentions GOOGLE_APPLICATION_CREDENTIALS"
+  # The upload has to neutralize the ambient credentials: the explicit
+  # service account is the one that publishes, and nothing else can answer.
+  mapping_case "wiring-no-ambient-credentials" "unset GOOGLE_APPLICATION_CREDENTIALS"
+
+  # The cleanup of the signing material has to run even when the job fails:
+  # otherwise the keystore stays on the runner.
+  if printf '%s' "$publish_block" | grep -A 3 "Remove the signing material" | grep -q "if: always()"; then
+    echo "ok   wiring-keystore-cleanup-always"
+    passed=$((passed + 1))
+  else
+    echo "FAIL wiring-keystore-cleanup-always: the cleanup of the signing material is not 'if: always()'"
+    failed=$((failed + 1))
+  fi
+
+  # The upload keystore must not exist while the build scripts run: a script
+  # of the build could read it. It is restored right before the signing.
+  build_line=$(printf '%s' "$publish_block" | grep -n "Build the native app" | head -n 1 | cut -d: -f1)
+  keystore_line=$(printf '%s' "$publish_block" | grep -n "Restore the upload keystore" | head -n 1 | cut -d: -f1)
+  if [ -z "$build_line" ] || [ -z "$keystore_line" ] || [ "$keystore_line" -le "$build_line" ]; then
+    echo "FAIL wiring-keystore-after-build: the upload keystore is restored before the native build"
     failed=$((failed + 1))
   else
-    echo "ok   wiring-no-ambient-credentials"
+    echo "ok   wiring-keystore-after-build"
     passed=$((passed + 1))
+  fi
+
+  # Fastlane is installed before the build: if Ruby or the gem cannot be
+  # installed, the failure has to come before spending minutes compiling a
+  # bundle that could not be uploaded.
+  fastlane_line=$(printf '%s' "$publish_block" | grep -n "Install Fastlane" | head -n 1 | cut -d: -f1)
+  if [ -z "$fastlane_line" ] || [ -z "$build_line" ] || [ "$fastlane_line" -ge "$build_line" ]; then
+    echo "FAIL wiring-toolchain-before-build: Fastlane is installed after the native build"
+    failed=$((failed + 1))
+  else
+    echo "ok   wiring-toolchain-before-build"
+    passed=$((passed + 1))
+  fi
+
+  # The credential is authenticated against the Play API before the build: a
+  # credential that cannot authenticate has to fail in seconds, and not after
+  # a complete native build.
+  credential_line=$(printf '%s' "$publish_block" | grep -n "Verify the Play credential" | head -n 1 | cut -d: -f1)
+  if [ -z "$credential_line" ] || [ -z "$build_line" ] || [ "$credential_line" -ge "$build_line" ]; then
+    echo "FAIL wiring-credential-verified-before-build: the Play credential is not verified before the native build"
+    failed=$((failed + 1))
+  else
+    echo "ok   wiring-credential-verified-before-build"
+    passed=$((passed + 1))
+  fi
+
+  # The verification against the API is not optional in CI: without it the
+  # credential is only parsed, never authenticated.
+  mapping_case "wiring-verify-with-play" "PLAY_VERIFY_WITH_PLAY: required"
+
+  # The app that gets published is named in one variable, so the preflight
+  # and the upload cannot talk about different apps.
+  mapping_case "wiring-package-name" "PLAY_PACKAGE_NAME: \${{ vars.PLAY_PACKAGE_NAME || 'com.dowardev.onespend' }}"
+
+  # The tag grammar lives in one script: the gate and the preflight have to
+  # read the same one, or the workflow can select a release that the preflight
+  # then rejects.
+  gate_block="$(job_block release_gate)"
+  if printf '%s' "$gate_block" | grep -q "release-tag.sh"; then
+    echo "ok   wiring-shared-tag-grammar"
+    passed=$((passed + 1))
+  else
+    echo "FAIL wiring-shared-tag-grammar: the release_gate job does not use .github/scripts/release-tag.sh"
+    failed=$((failed + 1))
+  fi
+  if printf '%s' "$gate_block" | grep -qE '\^v\[0-9\]'; then
+    echo "FAIL wiring-no-duplicated-tag-grammar: the release_gate job still carries its own copy of the tag pattern"
+    failed=$((failed + 1))
+  else
+    echo "ok   wiring-no-duplicated-tag-grammar"
+    passed=$((passed + 1))
+  fi
+  # The gate reads the shared grammar from the repository: without a checkout
+  # the script is not on disk and the gate rejects every tag.
+  if printf '%s' "$gate_block" | grep -q "actions/checkout"; then
+    echo "ok   wiring-release-gate-checkout"
+    passed=$((passed + 1))
+  else
+    echo "FAIL wiring-release-gate-checkout: the release_gate job does not check out the repository"
+    failed=$((failed + 1))
   fi
 fi
 

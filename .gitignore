@@ -119,3 +119,7 @@ scripts/deploy.conf
 scripts/deploy/.env
 *.bak
 .php-cs-fixer.cache
+
+# Python bytecode
+__pycache__/
+*.pyc

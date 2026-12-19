@@ -456,22 +456,27 @@ The rule has to be a "Required reviewers" rule with `towardev` in it.
 
 **What it does, in order**
 
-1. Checks out the tag, installs JDK 21, Node 26, pnpm 11 and the Android SDK
-   (platform 36, build-tools 35.0.0).
-2. Restores the upload keystore from the secret `PLAY_KEYSTORE_BASE64` into
-   the runner's temporary directory, outside the repository, and deletes it
-   right after the build.
-3. Builds the web assets with `pnpm run build:native`. This requires the
+1. Checks out the tag (with the full history and the tags), installs JDK 21,
+   Node 26, pnpm 11, the Android SDK (platform 36, build-tools 35.0.0) and
+   Fastlane.
+2. Builds the web assets with `pnpm run build:native`. This requires the
    variable `SSO_CLIENT_ID_NATIVE`: the native client id is **not** the web
    one, and the build fails fast if it is missing instead of silently shipping
    the web client id.
-4. Syncs Capacitor and runs `./gradlew bundleRelease` with the signing
-   material, then deletes it.
+3. Syncs Capacitor and restores the upload keystore from the secret
+   `PLAY_KEYSTORE_BASE64` into the runner's temporary directory, outside the
+   repository. The keystore is restored **after** the build scripts run, so
+   no build script can read it, and it is deleted right after the signing.
+4. Runs `./gradlew bundleRelease` with the signing material, then deletes it.
 5. Runs the Play preflight (see below).
 6. Re-validates the credential that fastlane is about to consume and uploads
    the AAB with `fastlane supply --track beta --release_status completed`.
    Only the bundle is uploaded: the store listing metadata and the release
    notes are left alone (see below).
+
+Fastlane is installed before the build on purpose: if Ruby or the gem cannot
+be installed, the job fails in the first minutes instead of spending the
+whole build compiling a bundle that could not be uploaded.
 
 **Track mapping** (Fastlane Supply / Play API names)
 
@@ -508,8 +513,9 @@ like any other release decision. There is no automated path to production.
 | `PLAY_KEY_ALIAS` | The alias inside the upload keystore. |
 | `PLAY_UPLOAD_KEY_SHA1` | Expected SHA-1 fingerprint of the upload certificate. The preflight compares it against the signer of the built AAB. |
 | `PLAY_UPLOAD_KEY_SHA256` | Expected SHA-256 fingerprint of the upload certificate (optional, same check). |
-| `PLAY_MIN_VERSION_CODE` | The last `versionCode` already published. The build must be strictly greater; Play rejects anything lower. |
+| `PLAY_MIN_VERSION_CODE` | The last `versionCode` already published. The build must be strictly greater; Play rejects anything lower. It is one of the three sources of that floor (see the preflight). |
 | `PLAY_EXPECTED_CLIENT_EMAIL` | The `client_email` of the service account that is allowed to publish. The preflight refuses to continue if the credential belongs to another account. |
+| `PLAY_PACKAGE_NAME` | Optional. The Play app id (default `com.dowardev.onespend`). It is the app whose tracks are read to know the published state, and the app the built bundle has to belong to. |
 <!-- markdownlint-enable MD013 -->
 
 **App signing key vs upload key** — these are two different keys and mixing
@@ -536,22 +542,85 @@ to touch the Play API when anything is off:
 | Check | Fails when |
 | --- | --- |
 | Tag | The ref is not an exact `vX.Y.Z`, or the version in `front/package.json` does not match the tag. |
-| `versionCode` | It is not an integer, or it is not strictly greater than `PLAY_MIN_VERSION_CODE`. |
+| `versionCode` | It is not an integer, or it is not strictly greater than the published floor. |
+| Published floor | The `versionCode` is not strictly greater than the floor (see below). |
 | Bundle | The AAB is missing, empty, or not a signed AAB. |
+| Bundle and package agree | The manifest inside the AAB declares a different `versionCode` / version than `front/package.json`: what would be uploaded is not what was reviewed. |
 | Signature | The signer of the AAB does not match `PLAY_UPLOAD_KEY_SHA1` / `PLAY_UPLOAD_KEY_SHA256`. |
-| Credentials | `PLAY_SERVICE_ACCOUNT_JSON` is missing, is not valid JSON, has no `client_email` / `private_key`, or belongs to an account other than `PLAY_EXPECTED_CLIENT_EMAIL`. |
-| Ambient credentials | `GOOGLE_APPLICATION_CREDENTIALS` is set, or there is an Application Default Credentials file in the runner. Supply would use those silently instead of the documented account. |
+| Credentials | `PLAY_SERVICE_ACCOUNT_JSON` is missing, is not valid JSON, has no `client_email` / `private_key`, belongs to an account other than `PLAY_EXPECTED_CLIENT_EMAIL`, or carries a private key that is not usable. |
+| Authentication | The credential cannot authenticate against Google: the account is disabled, the key is not the one of that account, or it has no access to the app. |
+| Published state | The live state of Play already holds a `versionCode` greater than or equal to the one being published. |
+| Ambient credentials | Only in the `strict` policy: `GOOGLE_APPLICATION_CREDENTIALS` is set, or there is an Application Default Credentials file in the runner. |
+
+**The published floor comes from three sources, and the live one wins.**
+`PLAY_MIN_VERSION_CODE` is the manual one. The second is the release history
+of the repository, read from the tags (`front/package.json` at each older
+release tag, with the same fallback formula the Gradle build uses:
+`major*100000 + minor*100 + patch`). The third is the **live state of Play**:
+the preflight authenticates against the API, reads the tracks of the app and
+takes the greatest live `versionCode`. The effective floor is the greatest of
+the three, so neither a variable that was left behind after a release nor a
+tag that was re-run lets a repeated `versionCode` through. The current
+release is excluded from the *history* (it has not been published yet), but
+not from the *live state*: if that `versionCode` is already live, the
+publication is refused.
+
+**The credential is authenticated, not just parsed.**
+`.github/scripts/play-verify-credential.py` signs a JWT with the private key
+of the service account, exchanges it for an access token at the Google token
+endpoint, and reads the tracks of the app with that token. That proves the
+three things a JSON parse cannot: that the account is enabled, that the key
+still belongs to it, and that it has access to the app. It runs **before the
+native build** (`Verify the Play credential`), so a bad credential fails in
+seconds instead of after a complete build, and it runs again right before the
+upload over the exact variable fastlane consumes. The same call returns the
+live `versionCode` used as the published floor.
+
+**The bundle is the artifact that gets checked.** The manifest of an AAB is a
+protobuf binary, not XML, so the preflight decodes its fields to read the
+`versionCode` and the version that the bundle really carries, and compares
+them with `front/package.json`. The build that is uploaded has to be the build
+that was reviewed.
+
+**Ambient credentials are reported, not fatal, by default.** Supply receives
+an explicit credential (`SUPPLY_JSON_KEY_DATA`), and in Supply's code that
+credential has precedence over Application Default Credentials: the ambient
+ones are not used. The default policy (`PLAY_AMBIENT_CREDENTIALS=warn`)
+reports them so they are visible, and the upload step additionally empties
+`GOOGLE_APPLICATION_CREDENTIALS` and isolates `HOME` so no second identity
+can answer for the publication. `strict` restores the blocking behaviour for
+anyone who wants it; `off` skips the check. Any other value is a
+configuration error.
+
+**What the preflight cannot prove.** It authenticates the credential and
+reads the app with it, so it knows that the account is enabled and can see
+the app. It still cannot prove that the account may *upload* (that is the
+Release manager permission, checked by Play at upload time), nor that the
+upload key is the one registered in Play Console: that is answered by the
+setup in Play Console.
 
 The script is environment-driven (`PLAY_TAG`, `PLAY_PACKAGE_JSON`,
-`PLAY_MIN_VERSION_CODE`, `PLAY_AAB_PATH`, `PLAY_EXPECTED_CERT_SHA1`,
-`PLAY_EXPECTED_CERT_SHA256`, `PLAY_SERVICE_ACCOUNT_JSON`,
-`PLAY_EXPECTED_CLIENT_EMAIL`, `PLAY_KEYTOOL`), so the same script runs locally
-and in CI. It is covered by `.github/scripts/play-publish-preflight.test.sh`,
-which runs in the `workflow_scripts` job on every workflow run.
+`PLAY_PACKAGE_JSON_REL`, `PLAY_REPO_ROOT`, `PLAY_MIN_VERSION_CODE`,
+`PLAY_AAB_PATH`, `PLAY_EXPECTED_CERT_SHA1`, `PLAY_EXPECTED_CERT_SHA256`,
+`PLAY_SERVICE_ACCOUNT_JSON`, `PLAY_EXPECTED_CLIENT_EMAIL`, `PLAY_KEYTOOL`,
+`PLAY_OPENSSL`, `PLAY_PREFLIGHT_SCOPE`, `PLAY_AMBIENT_CREDENTIALS`,
+`PLAY_VERIFY_WITH_PLAY`, `PLAY_PACKAGE_NAME`, `PLAY_TOKEN_URL`,
+`PLAY_PLAY_API_URL`, `PLAY_NETWORK_TIMEOUT`), so the
+same script runs locally and in CI. It is covered by
+`.github/scripts/play-publish-preflight.test.sh`, which runs in the
+`workflow_scripts` job on every workflow run. In CI a failure also comes out
+as a `::error::` annotation, so it is visible in the run summary and not only
+in the log of the step.
 
-`python3` is a hard requirement of the script: it is what reads
-`front/package.json` as JSON and what reads the service account JSON. Without
-it the preflight says so, instead of failing later with a confusing error.
+`PLAY_VERIFY_WITH_PLAY` decides whether the credential is authenticated
+against the API: `required` (the default, and what CI sets) or `off`, which
+skips it and is only useful to run the preflight locally without network.
+
+The grammar of the release tags lives in one file,
+`.github/scripts/release-tag.sh`, which the `release_gate` job and the
+preflight both read: if each one carried its own copy of the pattern, the
+gate could select a release that the preflight then rejects, and the failure
+would land on the upload instead of on the gate.
 
 **The credential that publishes is the credential that was checked.** The
 preflight runs once over the bundle, and the upload step runs it again over
@@ -562,11 +631,20 @@ ambient credentials.
 
 **The signing material never enters the worktree.** The upload keystore is
 restored into the runner's temporary directory, used to sign the bundle, and
-deleted before the preflight and the upload. The signing variables
-(`KEYSTORE_FILE`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`) exist only in the build
-step. The job also refuses to build if `front/android/keystore.properties`
-exists: that local file takes precedence over the environment variables, so
-its presence would make the signature non-deterministic.
+deleted before the preflight and the upload. The cleanup runs even when the
+job fails. The keystore is restored **after** the native build and the
+Capacitor sync, so no build script can read it while it exists on disk. The
+signing variables (`KEYSTORE_FILE`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`) exist
+only in the build step. The job also refuses to build if
+`front/android/keystore.properties` exists: that local file takes precedence
+over the environment variables, so its presence would make the signature
+non-deterministic.
+
+`python3` is a hard requirement of the preflight: it is what reads
+`front/package.json` as JSON, what reads the service account JSON, what
+deduces the published floor from the release history and what reads the
+manifest of the bundle. Without it the preflight says so, instead of failing
+later with a confusing error.
 
 **Bootstrap: the first upload**
 
@@ -601,9 +679,10 @@ is in fact live in open testing. The procedure is:
    do not retry it.
 2. A retry of the same tag is rejected by Play anyway, because the
    `versionCode` is already used. The fix-forward is a new release with a
-   higher `versionCode`, and `PLAY_MIN_VERSION_CODE` has to be advanced to
-   the `versionCode` that was published, otherwise the preflight refuses the
-   new build.
+   higher `versionCode`. `PLAY_MIN_VERSION_CODE` has to be advanced to the
+   `versionCode` that was published; even if it is left behind, the release
+   history of the repository already carries that `versionCode` and the
+   preflight refuses the repeated one.
 3. If the release was **not** committed, the same tag can be re-run once the
    transient cause is gone. Nothing else in the job is stateful.
 
