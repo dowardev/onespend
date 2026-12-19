@@ -784,6 +784,7 @@ jobs:
         env:
           SUPPLY_JSON_KEY_DATA: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
           PLAY_EXPECTED_CLIENT_EMAIL: ${{ vars.PLAY_EXPECTED_CLIENT_EMAIL }}
+          PLAY_PACKAGE_NAME: ${{ vars.PLAY_PACKAGE_NAME || 'com.dowardev.onespend' }}
         run: |
           set -euo pipefail
           if [ -z "${SUPPLY_JSON_KEY_DATA:-}" ]; then
@@ -794,6 +795,7 @@ jobs:
             PLAY_VERIFY_WITH_PLAY=required \
             PLAY_SERVICE_ACCOUNT_JSON="$SUPPLY_JSON_KEY_DATA" \
             PLAY_EXPECTED_CLIENT_EMAIL="$PLAY_EXPECTED_CLIENT_EMAIL" \
+            PLAY_PACKAGE_NAME="$PLAY_PACKAGE_NAME" \
             bash .github/scripts/play-publish-preflight.sh
 
       - name: Upload the bundle to the open testing track

@@ -366,16 +366,41 @@ fi
 # Se consideran solo las releases anteriores a la que se esta publicando: la
 # release actual todavia no esta publicada, y las posteriores no pueden
 # haber salido todavia.
-published_floor=$(python3 - "$PLAY_REPO_ROOT" "$package_version" "$PLAY_PACKAGE_JSON_REL" <<'PY'
+published_floor=$(python3 - "$PLAY_REPO_ROOT" "$package_version" "$PLAY_PACKAGE_JSON_REL" "$script_dir/release-tag.sh" <<'PY'
 import json
 import re
 import subprocess
 import sys
 
-root, current_version, manifest_rel = sys.argv[1], sys.argv[2], sys.argv[3]
+root, current_version, manifest_rel, tag_script = (
+    sys.argv[1],
+    sys.argv[2],
+    sys.argv[3],
+    sys.argv[4],
+)
 
-# La misma forma de release que acepta el gate del workflow.
-release_re = re.compile(r"^v(\d+)\.(\d+)\.(\d+)(?:-[0-9A-Za-z.-]+)?$")
+
+def release_pattern(path):
+    """La gramatica de las releases vive en release-tag.sh.
+
+    Copiarla aqui hacia que las dos copias se separen: el preflight
+    contaria en el piso un tag que el gate del workflow no reconoce como
+    release (por ejemplo un sufijo que no es alpha, beta, rc ni dryrun), y
+    el piso dejaria de ser el piso.
+    """
+    try:
+        with open(path, encoding="utf-8") as handle:
+            for line in handle:
+                if line.startswith("release_version_pattern="):
+                    pattern = line.split("=", 1)[1].strip().strip("'\"")
+                    return re.compile(pattern)
+    except OSError:
+        pass
+    sys.stderr.write("the release tag grammar could not be read from %s" % path)
+    sys.exit(3)
+
+
+release_re = release_pattern(tag_script)
 
 
 def git(*args):
@@ -401,7 +426,12 @@ for tag in tags.stdout.split():
     match = release_re.match(tag)
     if not match:
         continue
-    version = tuple(int(part) for part in match.groups())
+    # El patron tiene un grupo mas, el del sufijo de prerelease: la version
+    # son los tres primeros.
+    try:
+        version = tuple(int(part) for part in match.groups()[:3])
+    except ValueError:
+        continue
     # Solo las releases anteriores: la actual todavia no se publico.
     if version >= current:
         continue
@@ -423,7 +453,7 @@ for tag in tags.stdout.split():
 if best is not None:
     print(best)
 PY
-)
+) || fail "the published versionCode floor could not be computed from the release history"
 published_floor="${published_floor//[^0-9]/}"
 
 effective_floor="$PLAY_MIN_VERSION_CODE"
@@ -552,29 +582,51 @@ def as_text(data):
 
 
 def attributes_of(element):
-    """Los atributos de un elemento del manifest (nombre, valor)."""
+    """Los atributos de un elemento del manifest (nombre, valor).
+
+    El manifest de un AAB real es un protobuf binario de aapt2. En el bundle
+    real los atributos del elemento llegan en el campo 4 y cada atributo
+    trae el nombre en el campo 2 y el valor en el 3.
+
+    Se aceptan las otras dos formas conocidas, porque un cambio de esquema
+    de aapt2 no puede dejar al preflight sin poder leer el bundle que si es
+    valido:
+      * los atributos en el campo 3, con nombre en 2 y valor en 3;
+      * los atributos en el campo 3, con nombre en 1 y valor en 2 (el schema
+        de Resources.proto).
+    La forma del bundle real se lee primero: si el nombre se lee mal, el
+    preflight falla y no aprueba un bundle equivocado.
+    """
     found = []
     try:
         parsed = fields(element)
     except Exception:
         return found
     for number, kind, value in parsed:
-        if number != 4 or kind != "bytes":
+        if number not in (3, 4) or kind != "bytes":
+            continue
+        try:
+            inner = fields(value)
+        except Exception:
             continue
         name = None
         text = None
-        try:
-            for inner_number, inner_kind, inner_value in fields(value):
-                if inner_kind != "bytes":
-                    continue
-                if inner_number == 2:
-                    name = as_text(inner_value)
-                elif inner_number == 3:
-                    text = as_text(inner_value)
-        except Exception:
-            continue
-        if name:
+        fallback_name = None
+        fallback_text = None
+        for inner_number, inner_kind, inner_value in inner:
+            if inner_kind != "bytes":
+                continue
+            if inner_number == 1:
+                fallback_name = as_text(inner_value)
+            elif inner_number == 2:
+                name = as_text(inner_value)
+                fallback_text = as_text(inner_value)
+            elif inner_number == 3:
+                text = as_text(inner_value)
+        if name is not None and text is not None:
             found.append((name, text))
+        elif fallback_name is not None and fallback_text is not None:
+            found.append((fallback_name, fallback_text))
     return found
 
 

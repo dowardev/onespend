@@ -156,6 +156,86 @@ echo "oneSpend" > "$plain_package_dir/payload.txt"
 signed_jar="$work_dir/signed-plain.aab"
 sign_dir "$signed_jar" "$plain_package_dir"
 
+# The same bundle, con otra forma del schema del manifest. aapt2 no siempre
+# escribio los atributos en el campo 4: con los atributos en el campo 3 (y el
+# nombre en el 2 o en el 1) el preflight tiene que seguir leyendo el bundle,
+# porque un cambio de schema no puede dejar sin poder verificar el artefacto
+# que se sube.
+#
+# make_manifest_variant <path> <version_code> <version_name> \
+#   <campo de los atributos> <campo del nombre> <campo del valor> \
+#   <1 si el campo 1 es el namespace, 0 si es el nombre>
+make_manifest_variant() {
+  local path="$1" version_code="$2" version_name="$3"
+  local attribute_field="$4" name_field="$5" value_field="$6" namespace_first="$7"
+  python3 - "$path" "$version_code" "$version_name" "$attribute_field" \
+    "$name_field" "$value_field" "$namespace_first" <<'PY'
+import sys
+
+(path, version_code, version_name, attribute_field, name_field, value_field,
+ namespace_first) = sys.argv[1:8]
+attribute_field = int(attribute_field)
+name_field = int(name_field)
+value_field = int(value_field)
+namespace_first = int(namespace_first)
+namespace = b"http://schemas.android.com/apk/res/android"
+
+
+def varint(value):
+    out = bytearray()
+    while True:
+        byte = value & 0x7F
+        value >>= 7
+        if value:
+            out.append(byte | 0x80)
+        else:
+            out.append(byte)
+            return bytes(out)
+
+
+def bytes_field(number, payload):
+    return varint((number << 3) | 2) + varint(len(payload)) + payload
+
+
+def attribute(name, value):
+    parts = []
+    if namespace_first:
+        parts.append(bytes_field(1, namespace))
+    parts.append(bytes_field(name_field, name.encode()))
+    parts.append(bytes_field(value_field, value.encode()))
+    return b"".join(parts)
+
+
+element = (
+    bytes_field(attribute_field, attribute("versionCode", version_code))
+    + bytes_field(attribute_field, attribute("versionName", version_name))
+)
+
+with open(path, "wb") as handle:
+    handle.write(bytes_field(1, element))
+PY
+  if [ ! -s "$path" ]; then
+    echo "FAIL fixtures: could not build the variant AAB manifest fixture"
+    exit 1
+  fi
+}
+
+variant_package_dir="$work_dir/pkg-variant"
+mkdir -p "$variant_package_dir/base/manifest"
+echo "oneSpend" > "$variant_package_dir/payload.txt"
+make_manifest_variant "$variant_package_dir/base/manifest/AndroidManifest.xml" \
+  "8300" "0.83.0" 3 2 3 1
+variant_aab="$work_dir/variant.aab"
+sign_dir "$variant_aab" "$variant_package_dir"
+
+proto_package_dir="$work_dir/pkg-proto"
+mkdir -p "$proto_package_dir/base/manifest"
+echo "oneSpend" > "$proto_package_dir/payload.txt"
+make_manifest_variant "$proto_package_dir/base/manifest/AndroidManifest.xml" \
+  "8300" "0.83.0" 3 1 2 0
+proto_aab="$work_dir/proto.aab"
+sign_dir "$proto_aab" "$proto_package_dir"
+
 if [ ! -s "$signed_aab" ]; then
   echo "FAIL fixtures: could not create the signed test bundle"
   exit 1
@@ -226,6 +306,31 @@ git -C "$history_repo" -c user.email=preflight@example.com \
 git -C "$history_repo" -c user.email=preflight@example.com \
   -c user.name="Preflight Test" commit -q -m "release 0.82.0"
 git -C "$history_repo" tag v0.82.0
+
+# Un repositorio con una sola tag: sirve para probar el efecto de cada tag
+# por separado sobre el piso publicado.
+make_history_repo() {
+  local dir="$1" tag="$2" version="$3" code="$4"
+  mkdir -p "$dir/front"
+  make_package_json "$dir/front/package.json" "$version" "$code"
+  git -C "$dir" init -q
+  git -C "$dir" -c user.email=preflight@example.com \
+    -c user.name="Preflight Test" add -A
+  git -C "$dir" -c user.email=preflight@example.com \
+    -c user.name="Preflight Test" commit -q -m "release $version"
+  git -C "$dir" tag "$tag"
+}
+
+# Una tag con un sufijo que no es alpha, beta, rc ni dryrun no es una
+# release: el gate del workflow no la publica, asi que su versionCode nunca
+# llego a Play y no puede bloquear un versionCode valido.
+history_repo_unknown="$work_dir/history-unknown"
+make_history_repo "$history_repo_unknown" "v0.82.0-unofficial.1" "0.82.0" "8400"
+
+# Un prerelease de los que si son release (alpha, beta, rc, dryrun) si cuenta
+# en el piso: es una release publicada y su versionCode no se puede repetir.
+history_repo_rc="$work_dir/history-rc"
+make_history_repo "$history_repo_rc" "v0.82.0-rc.1" "0.82.0" "8400"
 
 # A package manifest whose versionCode is below the published one.
 make_package_json "$work_dir/package-old-code.json" "0.83.0" "8200"
@@ -341,6 +446,17 @@ run_case "bundle-version-code-mismatch" 1 "the built bundle declares versionCode
 # Un bundle sin manifest no es un bundle: no se puede atar a la version.
 run_case "bundle-without-manifest" 1 "has no readable manifest" PLAY_AAB_PATH="$signed_jar"
 
+# El manifest de un bundle puede venir con otro layout de aapt2: los
+# atributos en el campo 3 en vez del 4. El preflight tiene que leer el
+# bundle igual, porque un cambio de schema no puede dejar sin verificar el
+# artefacto que se sube.
+run_case "manifest-layout-attributes-in-field-3" 0 "play-publish-preflight: OK" \
+  PLAY_AAB_PATH="$variant_aab"
+
+# Y con el nombre del atributo en el campo 1 (el layout de Resources.proto).
+run_case "manifest-layout-resources-proto" 0 "play-publish-preflight: OK" \
+  PLAY_AAB_PATH="$proto_aab"
+
 # ------------------------------------ piso publicado deduced del historial
 # La variable manual no es la unica fuente del piso: si quedo vieja, el
 # historial de releases del repositorio sigue diciendo cual fue el ultimo
@@ -362,6 +478,20 @@ run_case "published-floor-from-history-ok" 0 "play-publish-preflight: OK" \
 # preflight sigue funcionando con la variable manual.
 run_case "published-floor-without-history" 0 "play-publish-preflight: OK" \
   PLAY_REPO_ROOT="$work_dir/not-a-repository"
+
+# Una tag que no es una release no cuenta en el piso: si contara, un
+# versionCode valido quedaria bloqueado por algo que nunca se publico.
+run_case "published-floor-ignores-unknown-prerelease" 0 "play-publish-preflight: OK" \
+  PLAY_MIN_VERSION_CODE="8000" \
+  PLAY_REPO_ROOT="$history_repo_unknown" \
+  PLAY_PACKAGE_JSON_REL="front/package.json"
+
+# Un prerelease de los que si son release si cuenta: son releases publicadas
+# y su versionCode no se puede repetir.
+run_case "published-floor-counts-rc" 1 "is not greater than the last published versionCode 8400" \
+  PLAY_MIN_VERSION_CODE="8000" \
+  PLAY_REPO_ROOT="$history_repo_rc" \
+  PLAY_PACKAGE_JSON_REL="front/package.json"
 
 # --------------------------------------------------------- identidad
 # La credencial tiene que pertenecer a la identidad documentada: un
@@ -622,6 +752,15 @@ job_block() {
   ' "$workflow_file"
 }
 
+# El bloque de un step: desde su "- name:" hasta el "- name:" siguiente.
+step_block() {
+  awk -v step="$1" '
+    $0 ~ "^      - name: " step "$" { in_step = 1 }
+    in_step && /^      - name: / && $0 !~ "^      - name: " step "$" { in_step = 0 }
+    in_step { print }
+  ' "$workflow_file"
+}
+
 if [ -z "$workflow_file" ]; then
   echo "FAIL workflow-wiring: no workflow calls play-publish-preflight.sh"
   failed=$((failed + 1))
@@ -732,9 +871,37 @@ else
   # credential is only parsed, never authenticated.
   mapping_case "wiring-verify-with-play" "PLAY_VERIFY_WITH_PLAY: required"
 
-  # The app that gets published is named in one variable, so the preflight
-  # and the upload cannot talk about different apps.
+  # La app que se publica es nombrada en una variable, para que el preflight
+  # y el upload no hablen de apps distintas.
   mapping_case "wiring-package-name" "PLAY_PACKAGE_NAME: \${{ vars.PLAY_PACKAGE_NAME || 'com.dowardev.onespend' }}"
+
+  # El paso que revalida la credencial tiene que consultar la misma app que
+  # se publica: si el paso va con el paquete por defecto y el upload va con
+  # el configurado, se verifica una app y se publica en otra.
+  credential_step_block="$(step_block "Verify the upload credential")"
+  if [ -z "$credential_step_block" ]; then
+    echo "FAIL wiring-credential-step-package-name: the workflow has no step named 'Verify the upload credential'"
+    failed=$((failed + 1))
+  else
+    if printf '%s' "$credential_step_block" | grep -qF "PLAY_PACKAGE_NAME: \${{ vars.PLAY_PACKAGE_NAME || 'com.dowardev.onespend' }}"; then
+      echo "ok   wiring-credential-step-package-name"
+      passed=$((passed + 1))
+    else
+      echo "FAIL wiring-credential-step-package-name: the step that verifies the upload credential does not map PLAY_PACKAGE_NAME"
+      failed=$((failed + 1))
+    fi
+
+    # The literal is wanted, not its expansion: the step has to pass the
+    # variable it maps, not the value it holds.
+    # shellcheck disable=SC2016
+    if printf '%s' "$credential_step_block" | grep -qF 'PLAY_PACKAGE_NAME="$PLAY_PACKAGE_NAME"'; then
+      echo "ok   wiring-credential-step-package-name-passed"
+      passed=$((passed + 1))
+    else
+      echo "FAIL wiring-credential-step-package-name-passed: the preflight call of the credential step does not receive PLAY_PACKAGE_NAME"
+      failed=$((failed + 1))
+    fi
+  fi
 
   # Un step de GitHub Action no puede tener 'uses' y 'run' a la vez: el
   # schema del workflow lo rechaza y el workflow entero deja de correr
@@ -805,6 +972,24 @@ else
     failed=$((failed + 1))
   else
     echo "ok   wiring-no-duplicated-tag-grammar"
+    passed=$((passed + 1))
+  fi
+
+  # El preflight tampoco lleva su propia copia: lee el patron de
+  # release-tag.sh, asi que las dos copias no pueden separarse.
+  if grep -q "release_version_pattern" "$script_dir/release-tag.sh" && \
+    grep -q "release_version_pattern" "$script_dir/play-publish-preflight.sh"; then
+    echo "ok   wiring-preflight-shared-tag-grammar"
+    passed=$((passed + 1))
+  else
+    echo "FAIL wiring-preflight-shared-tag-grammar: the preflight does not read the tag grammar from release-tag.sh"
+    failed=$((failed + 1))
+  fi
+  if grep -qE '\^v(\(|\[|\\)' "$script_dir/play-publish-preflight.sh"; then
+    echo "FAIL wiring-preflight-no-duplicated-tag-grammar: the preflight still carries its own copy of the tag pattern"
+    failed=$((failed + 1))
+  else
+    echo "ok   wiring-preflight-no-duplicated-tag-grammar"
     passed=$((passed + 1))
   fi
   # The gate reads the shared grammar from the repository: without a checkout
