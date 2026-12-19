@@ -366,6 +366,12 @@ fi
 # Se consideran solo las releases anteriores a la que se esta publicando: la
 # release actual todavia no esta publicada, y las posteriores no pueden
 # haber salido todavia.
+#
+# Del historial solo cuentan las tags estables (vX.Y.Z): a Google Play llega
+# unicamente una release por tag exacta, y las prereleases (alpha, beta, rc,
+# dryrun) van a F-Droid y nunca se publican en Play. Si una prerelease
+# contara en el piso, un versionCode valido quedaria bloqueado por una
+# release que Google Play nunca vio.
 published_floor=$(python3 - "$PLAY_REPO_ROOT" "$package_version" "$PLAY_PACKAGE_JSON_REL" "$script_dir/release-tag.sh" <<'PY'
 import json
 import re
@@ -380,18 +386,22 @@ root, current_version, manifest_rel, tag_script = (
 )
 
 
-def release_pattern(path):
-    """La gramatica de las releases vive en release-tag.sh.
+def stable_pattern(path):
+    """La gramatica de las tags vive en release-tag.sh.
 
     Copiarla aqui hacia que las dos copias se separen: el preflight
     contaria en el piso un tag que el gate del workflow no reconoce como
     release (por ejemplo un sufijo que no es alpha, beta, rc ni dryrun), y
     el piso dejaria de ser el piso.
+
+    Del historial de Play se lee el patron de las tags estables: las
+    prereleases son releases para F-Droid, pero no llegan a Google Play, y
+    su versionCode no puede ser el piso de lo que Play ya publico.
     """
     try:
         with open(path, encoding="utf-8") as handle:
             for line in handle:
-                if line.startswith("release_version_pattern="):
+                if line.startswith("stable_version_pattern="):
                     pattern = line.split("=", 1)[1].strip().strip("'\"")
                     return re.compile(pattern)
     except OSError:
@@ -400,7 +410,7 @@ def release_pattern(path):
     sys.exit(3)
 
 
-release_re = release_pattern(tag_script)
+stable_re = stable_pattern(tag_script)
 
 
 def git(*args):
@@ -423,11 +433,10 @@ if tags.returncode != 0:
 
 best = None
 for tag in tags.stdout.split():
-    match = release_re.match(tag)
+    match = stable_re.match(tag)
     if not match:
         continue
-    # El patron tiene un grupo mas, el del sufijo de prerelease: la version
-    # son los tres primeros.
+    # El patron estable captura los tres numeros de la version.
     try:
         version = tuple(int(part) for part in match.groups()[:3])
     except ValueError:
@@ -677,16 +686,25 @@ IFS='|' read -r bundle_version_code bundle_version_name bundle_package_name <<< 
 if [ -z "$bundle_version_code" ]; then
   fail "the Android App Bundle '$PLAY_AAB_PATH' does not declare a versionCode"
 fi
+# Un campo que no se puede leer no es un campo que coincide: si la
+# comparacion se salta, un bundle sin package (o sin version) pasaria el
+# control sin haber demostrado que es el de la app que se va a publicar.
+if [ -z "$bundle_package_name" ]; then
+  fail "the Android App Bundle '$PLAY_AAB_PATH' does not declare a package: the bundle cannot be tied to the app that is going to be published"
+fi
 # El bundle tiene que ser de la app que se va a publicar: un AAB de otra
 # aplicacion llegaria a la API de Play y fallaria ahi, con un error que no
 # dice que el problema era el bundle equivocado.
-if [ -n "$bundle_package_name" ] && [ -n "$PLAY_PACKAGE_NAME" ] && [ "$bundle_package_name" != "$PLAY_PACKAGE_NAME" ]; then
+if [ -n "$PLAY_PACKAGE_NAME" ] && [ "$bundle_package_name" != "$PLAY_PACKAGE_NAME" ]; then
   fail "the built bundle declares package '$bundle_package_name' but the expected package is '$PLAY_PACKAGE_NAME'"
 fi
 if [ "$bundle_version_code" != "$version_code" ]; then
   fail "the built bundle declares versionCode $bundle_version_code but the package manifest declares $version_code"
 fi
-if [ -n "$bundle_version_name" ] && [ "$bundle_version_name" != "$package_version" ]; then
+if [ -z "$bundle_version_name" ]; then
+  fail "the Android App Bundle '$PLAY_AAB_PATH' does not declare a version name"
+fi
+if [ "$bundle_version_name" != "$package_version" ]; then
   fail "the built bundle declares version $bundle_version_name but the package manifest declares $package_version"
 fi
 

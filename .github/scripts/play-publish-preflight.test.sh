@@ -61,13 +61,20 @@ keytool -genkeypair \
 
 # The manifest of a real AAB is a protobuf binary, not XML. The fixture
 # builds the same structure the bundler produces: a root element with the
-# attributes versionCode and versionName.
+# attributes versionCode, versionName and package.
+#
+# The last argument lists the attributes the manifest carries, so a case can
+# build a bundle that does not declare one of them.
 make_manifest() {
   local path="$1" version_code="$2" version_name="$3"
-  python3 - "$path" "$version_code" "$version_name" <<'PY'
+  local attributes="${4:-versionCode versionName package}"
+  local package_name="${5:-com.dowardev.onespend}"
+  python3 - "$path" "$version_code" "$version_name" "$attributes" "$package_name" <<'PY'
 import sys
 
 path, version_code, version_name = sys.argv[1], sys.argv[2], sys.argv[3]
+wanted = sys.argv[4].split()
+package_name = sys.argv[5]
 namespace = b"http://schemas.android.com/apk/res/android"
 
 
@@ -106,11 +113,13 @@ def attribute(name, value):
     return b"".join(parts)
 
 
-element = (
-    bytes_field(3, b"manifest")
-    + bytes_field(4, attribute("versionCode", version_code))
-    + bytes_field(4, attribute("versionName", version_name))
-)
+element = bytes_field(3, b"manifest")
+if "versionCode" in wanted:
+    element += bytes_field(4, attribute("versionCode", version_code))
+if "versionName" in wanted:
+    element += bytes_field(4, attribute("versionName", version_name))
+if "package" in wanted:
+    element += bytes_field(4, attribute("package", package_name))
 
 with open(path, "wb") as handle:
     handle.write(bytes_field(1, element))
@@ -178,6 +187,7 @@ attribute_field = int(attribute_field)
 name_field = int(name_field)
 value_field = int(value_field)
 namespace_first = int(namespace_first)
+package_name = "com.dowardev.onespend"
 namespace = b"http://schemas.android.com/apk/res/android"
 
 
@@ -209,6 +219,7 @@ def attribute(name, value):
 element = (
     bytes_field(attribute_field, attribute("versionCode", version_code))
     + bytes_field(attribute_field, attribute("versionName", version_name))
+    + bytes_field(attribute_field, attribute("package", package_name))
 )
 
 with open(path, "wb") as handle:
@@ -235,6 +246,35 @@ make_manifest_variant "$proto_package_dir/base/manifest/AndroidManifest.xml" \
   "8300" "0.83.0" 3 1 2 0
 proto_aab="$work_dir/proto.aab"
 sign_dir "$proto_aab" "$proto_package_dir"
+
+# Un bundle cuyo manifest no declara el package: el preflight no puede
+# confirmar que sea la app que se va a publicar, y no puede seguir en
+# silencio como si el campo coincidiera.
+no_package_dir="$work_dir/pkg-no-package"
+mkdir -p "$no_package_dir/base/manifest"
+echo "oneSpend" > "$no_package_dir/payload.txt"
+make_manifest "$no_package_dir/base/manifest/AndroidManifest.xml" \
+  "8300" "0.83.0" "versionCode versionName"
+no_package_aab="$work_dir/no-package.aab"
+sign_dir "$no_package_aab" "$no_package_dir"
+
+# Un bundle cuyo manifest no declara la version.
+no_version_dir="$work_dir/pkg-no-version"
+mkdir -p "$no_version_dir/base/manifest"
+echo "oneSpend" > "$no_version_dir/payload.txt"
+make_manifest "$no_version_dir/base/manifest/AndroidManifest.xml" \
+  "8300" "0.83.0" "versionCode package"
+no_version_aab="$work_dir/no-version.aab"
+sign_dir "$no_version_aab" "$no_version_dir"
+
+# Un bundle de otra aplicacion.
+other_app_dir="$work_dir/pkg-other-app"
+mkdir -p "$other_app_dir/base/manifest"
+echo "oneSpend" > "$other_app_dir/payload.txt"
+make_manifest "$other_app_dir/base/manifest/AndroidManifest.xml" \
+  "8300" "0.83.0" "versionCode versionName package" "com.dowardev.otra"
+other_app_aab="$work_dir/other-app.aab"
+sign_dir "$other_app_aab" "$other_app_dir"
 
 if [ ! -s "$signed_aab" ]; then
   echo "FAIL fixtures: could not create the signed test bundle"
@@ -327,8 +367,9 @@ make_history_repo() {
 history_repo_unknown="$work_dir/history-unknown"
 make_history_repo "$history_repo_unknown" "v0.82.0-unofficial.1" "0.82.0" "8400"
 
-# Un prerelease de los que si son release (alpha, beta, rc, dryrun) si cuenta
-# en el piso: es una release publicada y su versionCode no se puede repetir.
+# Un prerelease (alpha, beta, rc, dryrun) es una release para F-Droid, pero
+# no llega a Google Play: su versionCode nunca se publico en Play, asi que no
+# puede ser el piso de lo que Play ya tiene.
 history_repo_rc="$work_dir/history-rc"
 make_history_repo "$history_repo_rc" "v0.82.0-rc.1" "0.82.0" "8400"
 
@@ -349,6 +390,7 @@ run_case() {
   output=$(env \
     PLAY_TAG="v0.83.0" \
     PLAY_PACKAGE_JSON="$package_json" \
+    PLAY_PACKAGE_NAME="com.dowardev.onespend" \
     PLAY_MIN_VERSION_CODE="8200" \
     PLAY_AAB_PATH="$signed_aab" \
     PLAY_EXPECTED_CERT_SHA1="$fixture_sha1" \
@@ -446,6 +488,21 @@ run_case "bundle-version-code-mismatch" 1 "the built bundle declares versionCode
 # Un bundle sin manifest no es un bundle: no se puede atar a la version.
 run_case "bundle-without-manifest" 1 "has no readable manifest" PLAY_AAB_PATH="$signed_jar"
 
+# Un bundle cuyo manifest no declara el package no se puede atar a la app
+# que se va a publicar: el control tiene que fallar, no seguir en silencio
+# como si el campo hubiera coincidido.
+run_case "bundle-without-package" 1 "does not declare a package" \
+  PLAY_AAB_PATH="$no_package_aab"
+
+# Lo mismo con la version: un campo que no se puede leer no es un campo que
+# coincide.
+run_case "bundle-without-version-name" 1 "does not declare a version name" \
+  PLAY_AAB_PATH="$no_version_aab"
+
+# Y un bundle de otra aplicacion.
+run_case "bundle-of-another-app" 1 "but the expected package is" \
+  PLAY_AAB_PATH="$other_app_aab"
+
 # El manifest de un bundle puede venir con otro layout de aapt2: los
 # atributos en el campo 3 en vez del 4. El preflight tiene que leer el
 # bundle igual, porque un cambio de schema no puede dejar sin verificar el
@@ -486,9 +543,10 @@ run_case "published-floor-ignores-unknown-prerelease" 0 "play-publish-preflight:
   PLAY_REPO_ROOT="$history_repo_unknown" \
   PLAY_PACKAGE_JSON_REL="front/package.json"
 
-# Un prerelease de los que si son release si cuenta: son releases publicadas
-# y su versionCode no se puede repetir.
-run_case "published-floor-counts-rc" 1 "is not greater than the last published versionCode 8400" \
+# Un prerelease no cuenta en el piso publicado: las prereleases van a
+# F-Droid y nunca a Google Play, asi que un versionCode valido no puede
+# quedar bloqueado por una release que Play nunca vio.
+run_case "published-floor-ignores-prerelease" 0 "play-publish-preflight: OK" \
   PLAY_MIN_VERSION_CODE="8000" \
   PLAY_REPO_ROOT="$history_repo_rc" \
   PLAY_PACKAGE_JSON_REL="front/package.json"
@@ -976,9 +1034,10 @@ else
   fi
 
   # El preflight tampoco lleva su propia copia: lee el patron de
-  # release-tag.sh, asi que las dos copias no pueden separarse.
-  if grep -q "release_version_pattern" "$script_dir/release-tag.sh" && \
-    grep -q "release_version_pattern" "$script_dir/play-publish-preflight.sh"; then
+  # release-tag.sh, asi que las dos copias no pueden separarse. Del
+  # historial de Play lee el patron de las tags estables.
+  if grep -q "stable_version_pattern" "$script_dir/release-tag.sh" && \
+    grep -q "stable_version_pattern" "$script_dir/play-publish-preflight.sh"; then
     echo "ok   wiring-preflight-shared-tag-grammar"
     passed=$((passed + 1))
   else

@@ -545,7 +545,7 @@ to touch the Play API when anything is off:
 | `versionCode` | It is not an integer, or it is not strictly greater than the published floor. |
 | Published floor | The `versionCode` is not strictly greater than the floor (see below). |
 | Bundle | The AAB is missing, empty, or not a signed AAB. |
-| Bundle and package agree | The manifest inside the AAB declares a different `versionCode` / version than `front/package.json`: what would be uploaded is not what was reviewed. |
+| Bundle and package agree | The manifest inside the AAB declares a different `versionCode` / version / package than `front/package.json`, or it does not declare the package or the version at all: what would be uploaded is not what was reviewed, and a field that cannot be read is not a field that matches. |
 | Signature | The signer of the AAB does not match `PLAY_UPLOAD_KEY_SHA1` / `PLAY_UPLOAD_KEY_SHA256`. |
 | Credentials | `PLAY_SERVICE_ACCOUNT_JSON` is missing, is not valid JSON, has no `client_email` / `private_key`, belongs to an account other than `PLAY_EXPECTED_CLIENT_EMAIL`, or carries a private key that is not usable. |
 | Authentication | The credential cannot authenticate against Google: the account is disabled, the key is not the one of that account, or it has no access to the app. |
@@ -556,7 +556,11 @@ to touch the Play API when anything is off:
 `PLAY_MIN_VERSION_CODE` is the manual one. The second is the release history
 of the repository, read from the tags (`front/package.json` at each older
 release tag, with the same fallback formula the Gradle build uses:
-`major*100000 + minor*100 + patch`). The third is the **live state of Play**:
+`major*100000 + minor*100 + patch`). Only the **stable** tags (`vX.Y.Z`)
+count in that history: a prerelease (`alpha`, `beta`, `rc`, `dryrun`) is a
+release for F-Droid, but it never reaches Google Play, so its `versionCode`
+is not part of what Play published and cannot block a valid one. The third
+is the **live state of Play**:
 the preflight authenticates against the API, reads the tracks of the app and
 takes the greatest live `versionCode`. The effective floor is the greatest of
 the three, so neither a variable that was left behind after a release nor a
@@ -578,9 +582,11 @@ live `versionCode` used as the published floor.
 
 **The bundle is the artifact that gets checked.** The manifest of an AAB is a
 protobuf binary, not XML, so the preflight decodes its fields to read the
-`versionCode` and the version that the bundle really carries, and compares
-them with `front/package.json`. The build that is uploaded has to be the build
-that was reviewed.
+`versionCode`, the version and the package that the bundle really carries,
+and compares them with `front/package.json` and with `PLAY_PACKAGE_NAME`. A
+manifest that does not declare the package or the version fails: a field that
+cannot be read is not a field that matches. The build that is uploaded has to
+be the build that was reviewed.
 
 **Ambient credentials are reported, not fatal, by default.** Supply receives
 an explicit credential (`SUPPLY_JSON_KEY_DATA`), and in Supply's code that
