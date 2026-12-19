@@ -450,6 +450,46 @@ jobs:
       - name: Test the Play publish preflight script
         run: bash .github/scripts/play-publish-preflight.test.sh
 
+  # ============================================================
+  # STAGE: play (estado y credencial, sin publicar)
+  # ============================================================
+
+  # La credencial de Google Play y el estado real de la app se verifican en
+  # cada PR del repositorio, no solo cuando hay una tag de release.
+  #
+  # Motivo: el chequeo de credencial vivia unicamente dentro del job que sube
+  # a Play, y ese job solo corre bajo una tag. Un problema de credencial, de
+  # identidad o de piso de versionCode aparecia entonces por primera vez en la
+  # corrida que publica: tarde, con el build nativo ya gastado, y sin margen
+  # para corregir antes de tocar la API de Play.
+  #
+  # Este job NO publica. No llega a la API de escritura de Play, no compila el
+  # bundle, no pide el environment production y no consume ningun secret de
+  # firma: solo verifica la credencial y lee el estado que Play tiene ahora
+  # (versionCode vivo, versionCode reservado, tracks), y lo imprime.
+  #
+  # Corre solo en PRs del mismo repositorio: un PR de un fork no tiene los
+  # secrets del repositorio, y un chequeo que falla por eso no informa nada
+  # del estado de Play.
+  android_play_state:
+    name: android_play_state
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    steps:
+      - uses: actions/checkout@v4
+
+      # El scope 'credentials' no toca el tag, la version ni el bundle: solo
+      # la credencial que va a publicar y el estado real de Play.
+      - name: Check the Play credential and the published state
+        env:
+          PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          PLAY_EXPECTED_CLIENT_EMAIL: ${{ vars.PLAY_EXPECTED_CLIENT_EMAIL }}
+          PLAY_PACKAGE_NAME: ${{ vars.PLAY_PACKAGE_NAME || 'com.dowardev.onespend' }}
+          PLAY_VERIFY_WITH_PLAY: required
+          PLAY_PREFLIGHT_SCOPE: credentials
+        run: bash .github/scripts/play-publish-preflight.sh
+
   backend_deploy:
     name: backend_deploy
     runs-on: ubuntu-latest
