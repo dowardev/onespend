@@ -64,20 +64,39 @@ jobs:
   # (no existe `matches()`), asi que el filtro exacto de las tag rules de
   # GitLab (^vX.Y.Z con prerelease opcional) se evalua aqui en bash.
   # Salida `release`: 'true' solo para tags semver validas.
+  # Salida `stable_release`: 'true' solo para tags exactas vX.Y.Z, sin
+  # prerelease. Google Play recibe un release por version, asi que las
+  # prereleases no se publican ahi (se publican a F-Droid).
   release_gate:
     name: release_gate
     runs-on: ubuntu-latest
     outputs:
       release: ${{ steps.check.outputs.release }}
+      stable_release: ${{ steps.check.outputs.stable_release }}
     steps:
+      # El gate lee la gramatica compartida de la release, que vive en el
+      # repositorio: sin checkout el gate no tendria con que evaluar el tag.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
       - id: check
         env:
           TAG: ${{ github.ref_name }}
         run: |
-          if [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc|dryrun)\.[0-9]+)?$ ]]; then
+          # La gramatica de las tags vive en un solo archivo, compartido con
+          # el preflight de Play: si cada uno lleva su copia, el gate puede
+          # seleccionar una release que el preflight despues rechaza, y el
+          # fallo aparece en el upload y no en el gate.
+          if bash .github/scripts/release-tag.sh release "$TAG"; then
             echo "release=true" >> "$GITHUB_OUTPUT"
           else
             echo "release=false" >> "$GITHUB_OUTPUT"
+          fi
+          if bash .github/scripts/release-tag.sh stable "$TAG"; then
+            echo "stable_release=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "stable_release=false" >> "$GITHUB_OUTPUT"
           fi
 
   backend_lint:
@@ -414,12 +433,22 @@ jobs:
   workflow_scripts:
     name: workflow_scripts
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
 
+      # El test del preflight de Play genera un keystore y firma un jar con
+      # keytool/jar/jarsigner, asi que necesita un JDK.
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
       - name: Test the deploy preflight script
         run: bash .github/scripts/ssh-preflight.test.sh
+
+      - name: Test the Play publish preflight script
+        run: bash .github/scripts/play-publish-preflight.test.sh
 
   backend_deploy:
     name: backend_deploy
@@ -545,6 +574,267 @@ jobs:
         run: |
           scp -o ConnectTimeout=60 -P "$SSH_PORT" dist.tar.gz "$SSH_USER@$SSH_HOST:$DEPLOY_PATH_FRONTEND"
           ssh -o ConnectTimeout=60 -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" "cd $DEPLOY_PATH_FRONTEND && tar xzvf dist.tar.gz && rm dist.tar.gz"
+
+  # ============================================================
+  # STAGE: publish (Google Play, solo tags vX.Y.Z exactas)
+  # ============================================================
+
+  # Publica el AAB firmado en el track `beta` de Google Play, que es Open
+  # testing. La promocion a produccion NO es parte de este job: se hace a
+  # mano y revisada desde Play Console.
+  #
+  # Decisiones del job:
+  #   - Solo tags de release exactas vX.Y.Z (release_gate.stable_release). Las
+  #     prereleases se publican a F-Droid, no a Play: Play recibe un release
+  #     por version.
+  #   - `environment: production` es el gate humano: el environment exige
+  #     revision de `dowardev`, asi que el upload no ocurre sin que alguien
+  #     lo apruebe.
+  #   - El AAB se firma con la upload key registrada en Play Console, que
+  #     llega como secret. El preflight compara el firmante del bundle con
+  #     el fingerprint esperado antes de tocar la API de Play.
+  #   - El bundle se firma en el job (no se reutiliza un artifact) porque la
+  #     firma depende del secret de la keystore.
+  android_play_publish:
+    name: android_play_publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    needs: [release_gate, frontend_test]
+    if: startsWith(github.ref, 'refs/tags/v') && needs.release_gate.outputs.stable_release == 'true'
+    environment: production
+    steps:
+      # Con historial completo: el preflight deduce el ultimo versionCode
+      # publicado del historial de releases del repositorio, no solo de la
+      # variable manual. Sin las tags, ese piso no se puede deducir.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      # La credencial se verifica ANTES de compilar.
+      #
+      # Autenticar contra la API de Play cuesta segundos: una cuenta
+      # deshabilitada, una clave que ya no es la de esa cuenta, o una cuenta
+      # sin permiso sobre la app tienen que fallar aca, y no despues de un
+      # build nativo completo. El scope 'credentials' no toca el tag, la
+      # version ni el bundle: solo la credencial que va a publicar.
+      - name: Verify the Play credential
+        env:
+          PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          PLAY_EXPECTED_CLIENT_EMAIL: ${{ vars.PLAY_EXPECTED_CLIENT_EMAIL }}
+          PLAY_PACKAGE_NAME: ${{ vars.PLAY_PACKAGE_NAME || 'com.dowardev.onespend' }}
+          PLAY_VERIFY_WITH_PLAY: required
+          PLAY_PREFLIGHT_SCOPE: credentials
+        run: bash .github/scripts/play-publish-preflight.sh
+
+      # El build nativo usa JDK 21, igual que el buildserver de F-Droid
+      # (front/mise.toml fija java 21).
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+          cache-dependency-path: front/pnpm-lock.yaml
+
+      # AGP 8.13 pide build-tools 35.0.0 o superior y compileSdk 36.
+      - name: Install the Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools platforms;android-36 build-tools;35.0.0'
+
+      - name: Install dependencies
+        working-directory: front
+        run: pnpm install --frozen-lockfile
+
+      # Fastlane >= 2.243 exige Ruby >= 3.3.
+      #
+      # Se instala ANTES de compilar: si Ruby o el gem no se pueden instalar,
+      # el fallo tiene que venir antes de gastar minutos en un bundle que no
+      # se podria subir.
+      #
+      # El step que trae Ruby y el step que instala el gem van separados: un
+      # step de GitHub Action no puede tener 'uses' y 'run' a la vez, y el
+      # workflow entero es invalido si uno lo intenta.
+      - name: Install Fastlane
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.3'
+
+      - name: Install the fastlane gem
+        run: |
+          set -euo pipefail
+          gem install fastlane -v 2.243.0 --no-document
+          fastlane --version
+
+      # `build:native` (no `build`) porque el cliente SSO nativo es distinto
+      # del web: el server valida redirect_url por match exacto.
+      - name: Build the native app
+        working-directory: front
+        env:
+          VITE_API_URL: ${{ vars.VITE_API_URL }}
+          VITE_SSO_URL: ${{ vars.VITE_SSO_URL }}
+          VITE_SSO_FRONTEND_URL: ${{ vars.VITE_SSO_FRONTEND_URL }}
+          SSO_CLIENT_ID_NATIVE: ${{ vars.SSO_CLIENT_ID_NATIVE }}
+        run: |
+          if [ -z "$SSO_CLIENT_ID_NATIVE" ]; then
+            echo "SSO_CLIENT_ID_NATIVE is not set: the native build would ship the WEB client id" >&2
+            exit 1
+          fi
+          pnpm run build:native
+
+      - name: Sync the Capacitor project
+        working-directory: front
+        run: npx cap sync android
+
+      # La firma del release se resuelve por variables de entorno
+      # (KEYSTORE_FILE / KEYSTORE_PASSWORD / KEY_ALIAS). El
+      # `front/android/keystore.properties` local (gitignored) tiene prioridad
+      # sobre ellas, asi que si estuviera presente en el runner la firma
+      # seria la de ese archivo y no la de la upload key. En CI no debe
+      # existir: si existe, la build no seria deterministica.
+      - name: Assert the signing inputs are deterministic
+        run: |
+          set -euo pipefail
+          if [ -f front/android/keystore.properties ]; then
+            echo "::error::front/android/keystore.properties exists and would override the CI signing inputs" >&2
+            exit 1
+          fi
+
+      # La keystore de upload llega como secret (base64) y se materializa
+      # FUERA del worktree, en el directorio temporal del runner: ningun paso
+      # posterior puede arrastrar el material de firma con el arbol de trabajo.
+      #
+      # Se restaura DESPUES del build nativo y del sync de Capacitor: durante
+      # esos pasos la keystore no existe en disco, asi que ningun script de
+      # build puede leerla ni copiarla.
+      - name: Restore the upload keystore
+        env:
+          PLAY_KEYSTORE_BASE64: ${{ secrets.PLAY_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          keystore_path="$RUNNER_TEMP/onespend-upload.keystore"
+          printf '%s' "$PLAY_KEYSTORE_BASE64" | base64 -d > "$keystore_path"
+          test -s "$keystore_path"
+          chmod 600 "$keystore_path"
+          echo "the upload keystore was restored outside the worktree"
+
+      - name: Build the signed Android App Bundle
+        working-directory: front/android
+        env:
+          KEYSTORE_FILE: ${{ runner.temp }}/onespend-upload.keystore
+          KEYSTORE_PASSWORD: ${{ secrets.PLAY_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ vars.PLAY_KEY_ALIAS }}
+        run: ./gradlew bundleRelease --no-daemon
+
+      # El material de firma ya no hace falta: se borra antes del preflight y
+      # del upload, para que ningun paso posterior lo tenga en disco. Las
+      # variables de signing tampoco llegan al upload: son entorno de un solo
+      # paso, y aqui se limpian de forma explicita.
+      - name: Remove the signing material
+        if: always()
+        run: |
+          set -euo pipefail
+          rm -f "$RUNNER_TEMP/onespend-upload.keystore"
+          test ! -e "$RUNNER_TEMP/onespend-upload.keystore"
+          unset KEYSTORE_FILE KEYSTORE_PASSWORD KEY_ALIAS
+          echo "the signing material is out of the worktree and out of the environment"
+
+      # Gate antes de la API de Play: tag exacta, version coherente,
+      # versionCode mayor al publicado, bundle firmado con la clave esperada
+      # y credenciales presentes.
+      - name: Preflight the Play upload
+        env:
+          PLAY_TAG: ${{ github.ref_name }}
+          PLAY_AAB_PATH: front/android/app/build/outputs/bundle/release/app-release.aab
+          PLAY_EXPECTED_CERT_SHA1: ${{ vars.PLAY_UPLOAD_KEY_SHA1 }}
+          PLAY_EXPECTED_CERT_SHA256: ${{ vars.PLAY_UPLOAD_KEY_SHA256 }}
+          PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          PLAY_EXPECTED_CLIENT_EMAIL: ${{ vars.PLAY_EXPECTED_CLIENT_EMAIL }}
+          PLAY_MIN_VERSION_CODE: ${{ vars.PLAY_MIN_VERSION_CODE }}
+          PLAY_PACKAGE_NAME: ${{ vars.PLAY_PACKAGE_NAME || 'com.dowardev.onespend' }}
+          PLAY_VERIFY_WITH_PLAY: required
+        run: bash .github/scripts/play-publish-preflight.sh
+
+      # `fastlane supply` sube el bundle al track pedido. Las credenciales
+      # llegan por variable de entorno, no como argumento, para que no
+      # aparezcan en la linea de comandos.
+      #
+      # La metadata NO se sube en este paso a proposito: el directorio
+      # compartido con F-Droid usa los locales `en-US` y `es`, y Play solo
+      # acepta `es-ES`, `es-419` y `es-US`. Subirla haria fallar la edicion
+      # completa de Play (y ademas pisaria el listing ya publicado). Las
+      # release notes por version quedan para un metadata path propio de
+      # Play; ver DEPLOY.md.
+      # La credencial que fastlane va a consumir se valida aqui, con la misma
+      # variable de entorno que usa el upload (`SUPPLY_JSON_KEY_DATA`), y no
+      # con la del paso anterior. Asi queda atada a la identidad documentada:
+      # si la credencial no esta, o no es la identidad esperada, el job falla
+      # antes de tocar la API de Play en vez de caer en silencio al fallback
+      # de Application Default Credentials.
+      - name: Verify the upload credential
+        env:
+          SUPPLY_JSON_KEY_DATA: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          PLAY_EXPECTED_CLIENT_EMAIL: ${{ vars.PLAY_EXPECTED_CLIENT_EMAIL }}
+          PLAY_PACKAGE_NAME: ${{ vars.PLAY_PACKAGE_NAME || 'com.dowardev.onespend' }}
+        run: |
+          set -euo pipefail
+          if [ -z "${SUPPLY_JSON_KEY_DATA:-}" ]; then
+            echo "::error::SUPPLY_JSON_KEY_DATA is empty: the upload would fall back to ambient Google credentials" >&2
+            exit 1
+          fi
+          PLAY_PREFLIGHT_SCOPE=credentials \
+            PLAY_VERIFY_WITH_PLAY=required \
+            PLAY_SERVICE_ACCOUNT_JSON="$SUPPLY_JSON_KEY_DATA" \
+            PLAY_EXPECTED_CLIENT_EMAIL="$PLAY_EXPECTED_CLIENT_EMAIL" \
+            PLAY_PACKAGE_NAME="$PLAY_PACKAGE_NAME" \
+            bash .github/scripts/play-publish-preflight.sh
+
+      - name: Upload the bundle to the open testing track
+        env:
+          SUPPLY_JSON_KEY_DATA: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          PLAY_PACKAGE_NAME: ${{ vars.PLAY_PACKAGE_NAME || 'com.dowardev.onespend' }}
+        run: |
+          set -euo pipefail
+          if [ -z "${SUPPLY_JSON_KEY_DATA:-}" ]; then
+            echo "::error::SUPPLY_JSON_KEY_DATA is empty: the upload would fall back to ambient Google credentials" >&2
+            exit 1
+          fi
+          # Ninguna credencial ambiental puede responder por la publicacion:
+          # la cuenta que publica es la explicita (SUPPLY_JSON_KEY_DATA), que
+          # en Supply tiene precedencia sobre Application Default
+          # Credentials. Aislar HOME y vaciar la variable deja constancia de
+          # que este paso no tiene una segunda identidad disponible.
+          unset GOOGLE_APPLICATION_CREDENTIALS
+          export HOME="$RUNNER_TEMP/play-home"
+          mkdir -p "$HOME"
+          export CLOUDSDK_CONFIG="$HOME/gcloud"
+          version_name=$(node -p "require('./front/package.json').version")
+          test -n "$version_name"
+          if ! command -v fastlane > /dev/null 2>&1; then
+            echo "::error::fastlane is not on the PATH: the Fastlane step did not install it" >&2
+            exit 1
+          fi
+          fastlane supply \
+            --aab front/android/app/build/outputs/bundle/release/app-release.aab \
+            --package_name "$PLAY_PACKAGE_NAME" \
+            --track beta \
+            --version_name "$version_name" \
+            --release_status completed \
+            --skip_upload_apk \
+            --skip_upload_metadata \
+            --skip_upload_changelogs \
+            --skip_upload_images \
+            --skip_upload_screenshots \
+            --timeout 600
 
   # ============================================================
   # STAGE: rollback (manual en GitLab -> workflow_dispatch)
