@@ -659,10 +659,16 @@ jobs:
       # Se instala ANTES de compilar: si Ruby o el gem no se pueden instalar,
       # el fallo tiene que venir antes de gastar minutos en un bundle que no
       # se podria subir.
+      #
+      # El step que trae Ruby y el step que instala el gem van separados: un
+      # step de GitHub Action no puede tener 'uses' y 'run' a la vez, y el
+      # workflow entero es invalido si uno lo intenta.
       - name: Install Fastlane
         uses: ruby/setup-ruby@v1
         with:
           ruby-version: '3.3'
+
+      - name: Install the fastlane gem
         run: |
           set -euo pipefail
           gem install fastlane -v 2.243.0 --no-document

@@ -736,6 +736,59 @@ else
   # and the upload cannot talk about different apps.
   mapping_case "wiring-package-name" "PLAY_PACKAGE_NAME: \${{ vars.PLAY_PACKAGE_NAME || 'com.dowardev.onespend' }}"
 
+  # Un step de GitHub Action no puede tener 'uses' y 'run' a la vez: el
+  # schema del workflow lo rechaza y el workflow entero deja de correr
+  # (el run falla en 0 segundos, sin log). Se revisa el archivo completo,
+  # no solo este job.
+  #
+  # La revision es textual a proposito: no depende de PyYAML, que no esta
+  # garantizado en el runner de CI.
+  mixed_steps=$(awk '
+    function spaces(count,   result, i) {
+      result = ""
+      for (i = 0; i < count; i++) { result = result " " }
+      return result
+    }
+    function flush_step() {
+      if (has_uses && has_run) {
+        mixed = mixed (mixed == "" ? "" : ", ") step_label
+      }
+      has_uses = 0
+      has_run = 0
+      step_label = ""
+    }
+    /^[ ]*-[ ]/ {
+      flush_step()
+      dash_indent = match($0, /[^ ]/) - 1
+      step_indent = dash_indent + 2
+      step_label = ""
+      if ($0 ~ /^[ ]*-[ ]*name:/) {
+        step_label = $0
+        sub(/^[ ]*-[ ]*name:[ ]*/, "", step_label)
+      }
+      next
+    }
+    step_indent > 0 {
+      if (substr($0, 1, step_indent) == spaces(step_indent)) {
+        rest = substr($0, step_indent + 1)
+        if (rest ~ /^uses:/) { has_uses = 1 }
+        if (rest ~ /^run:/) { has_run = 1 }
+      }
+    }
+    END { flush_step(); print mixed }
+  ' "$workflow_file" 2>&1)
+  awk_status=$?
+  if [ "$awk_status" -ne 0 ]; then
+    echo "FAIL workflow-no-mixed-step: the workflow scan itself failed: $mixed_steps"
+    failed=$((failed + 1))
+  elif [ -n "$mixed_steps" ]; then
+    echo "FAIL workflow-no-mixed-step: these steps use both 'uses' and 'run': $mixed_steps"
+    failed=$((failed + 1))
+  else
+    echo "ok   workflow-no-mixed-step"
+    passed=$((passed + 1))
+  fi
+
   # The tag grammar lives in one script: the gate and the preflight have to
   # read the same one, or the workflow can select a release that the preflight
   # then rejects.
