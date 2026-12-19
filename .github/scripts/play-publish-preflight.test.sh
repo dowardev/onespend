@@ -195,6 +195,16 @@ run_case "invalid-package" 1 "is not valid JSON" PLAY_PACKAGE_JSON="$work_dir/br
 echo '{"name":"oneSpend","version":"0.83.0"}' > "$work_dir/no-version-code.json"
 run_case "missing-version-code" 1 "has no versionCode" PLAY_PACKAGE_JSON="$work_dir/no-version-code.json"
 
+# A versionCode that is not an integer has to fail, not slip through the
+# comparison: bash reports an error for a nonnumeric operand and returns a
+# false status, so the check would be skipped and the preflight would approve
+# a versionCode it never compared.
+echo '{"name":"oneSpend","version":"0.83.0","versionCode":8200.5}' > "$work_dir/fractional-version-code.json"
+run_case "fractional-version-code" 1 "versionCode" PLAY_PACKAGE_JSON="$work_dir/fractional-version-code.json"
+
+echo '{"name":"oneSpend","version":"0.83.0","versionCode":"8300"}' > "$work_dir/string-version-code.json"
+run_case "string-version-code" 1 "versionCode" PLAY_PACKAGE_JSON="$work_dir/string-version-code.json"
+
 # --------------------------------------------------------- identidad
 # La credencial tiene que pertenecer a la identidad documentada: un
 # service account equivocado publicaria con una cuenta que nadie reviso.
@@ -217,6 +227,15 @@ mkdir -p "$work_dir/fake-home/.config/gcloud"
 echo '{}' > "$work_dir/fake-home/.config/gcloud/application_default_credentials.json"
 run_case "ambient-credentials-file" 1 "would take over the upload" \
   HOME="$work_dir/fake-home"
+
+# El switch es 1 o 0, nada mas: un valor mal escrito tiene que dar un error
+# de configuracion, no apagar la proteccion en silencio.
+run_case "invalid-forbid-ambient-switch" 1 "PLAY_FORBID_AMBIENT_CREDENTIALS must be" \
+  PLAY_FORBID_AMBIENT_CREDENTIALS="true"
+
+# Un valor explicito 0 deja pasar la proteccion: es una decision, no un error.
+run_case "forbid-ambient-switch-disabled" 0 "play-publish-preflight: OK" \
+  PLAY_FORBID_AMBIENT_CREDENTIALS="0"
 
 # ----------------------------------------------------------- python3
 # python3 es un requisito duro, no una dependencia opcional: sin el, el

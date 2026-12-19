@@ -128,7 +128,12 @@ Publishing to Google Play from CI
   and ambient Google credentials are rejected, so the upload can never happen
   with an account other than the documented one.
 - The preflight needs `python3`: it is what reads `front/package.json` as JSON
-  and what reads the service account JSON.
+  and what reads the service account JSON. The `versionCode` has to be a JSON
+  integer, not a string: bash compares it with `-le`, and a nonnumeric operand
+  would make the comparison fail silently and the check would be skipped.
+- The switch that rejects ambient Google credentials accepts only `1` (reject)
+  or `0` (allow). Any other value is a configuration error, so a typo cannot
+  turn the protection off by accident.
 - Retries: Play rejects a `versionCode` that is already published, so an
   upload that failed with an ambiguous outcome is not re-run blindly. Check
   Play Console first, and advance `PLAY_MIN_VERSION_CODE` to the published

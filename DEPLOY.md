@@ -536,7 +536,7 @@ to touch the Play API when anything is off:
 | Check | Fails when |
 | --- | --- |
 | Tag | The ref is not an exact `vX.Y.Z`, or the version in `front/package.json` does not match the tag. |
-| `versionCode` | It is not strictly greater than `PLAY_MIN_VERSION_CODE`. |
+| `versionCode` | It is not an integer, or it is not strictly greater than `PLAY_MIN_VERSION_CODE`. |
 | Bundle | The AAB is missing, empty, or not a signed AAB. |
 | Signature | The signer of the AAB does not match `PLAY_UPLOAD_KEY_SHA1` / `PLAY_UPLOAD_KEY_SHA256`. |
 | Credentials | `PLAY_SERVICE_ACCOUNT_JSON` is missing, is not valid JSON, has no `client_email` / `private_key`, or belongs to an account other than `PLAY_EXPECTED_CLIENT_EMAIL`. |

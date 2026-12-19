@@ -68,6 +68,14 @@ case "$PLAY_PREFLIGHT_SCOPE" in
   *) fail "PLAY_PREFLIGHT_SCOPE must be 'full' or 'credentials', got '$PLAY_PREFLIGHT_SCOPE'" ;;
 esac
 
+# El switch es 1 o 0: cualquier otro valor es un error de configuracion. Aceptar
+# 'true' como si fuera 0 apagaria la proteccion contra credenciales ambientales
+# sin que nadie lo pidiera.
+case "$PLAY_FORBID_AMBIENT_CREDENTIALS" in
+  1 | 0) ;;
+  *) fail "PLAY_FORBID_AMBIENT_CREDENTIALS must be '1' or '0', got '$PLAY_FORBID_AMBIENT_CREDENTIALS'" ;;
+esac
+
 # Normaliza un fingerprint: sin dos puntos, en mayusculas.
 normalize_fingerprint() {
   printf '%s' "$1" | tr -d ' :' | tr '[:lower:]' '[:upper:]'
@@ -129,12 +137,19 @@ except Exception as error:
     sys.stderr.write(str(error))
     sys.exit(1)
 
-print(data.get("version", ""), data.get("versionCode", ""))
+version = data.get("version", "")
+version_code = data.get("versionCode", "")
+# El tipo importa: un versionCode de texto ("8300") no es un entero aunque se
+# imprima igual que uno numerico, y la comparacion con -le necesita un entero.
+is_integer = isinstance(version_code, int) and not isinstance(version_code, bool)
+# Separador explicito: un valor ausente tiene que viajar como campo vacio y
+# no como la palabra que ocupa su lugar.
+print("%s|%s|%s" % (version, version_code, "yes" if is_integer else "no"))
 PY
 ); then
   fail "package file '$PLAY_PACKAGE_JSON' is not valid JSON"
 fi
-read -r package_version version_code <<< "$parsed"
+IFS='|' read -r package_version version_code version_code_is_integer <<< "$parsed"
 if [ -z "$package_version" ]; then
   fail "package file '$PLAY_PACKAGE_JSON' has no version"
 fi
@@ -146,6 +161,13 @@ fi
 
 if [ -z "$version_code" ]; then
   fail "package file '$PLAY_PACKAGE_JSON' has no versionCode"
+fi
+# El versionCode tiene que ser un entero: bash compara con -le, y con un
+# operando no numerico devuelve error y estado falso, con lo cual la
+# comparacion se saltaria y el preflight aprobaria un versionCode que nunca
+# comparo contra el minimo publicado.
+if [ "$version_code_is_integer" != "yes" ]; then
+  fail "package file '$PLAY_PACKAGE_JSON' has a versionCode that is not an integer: '$version_code'"
 fi
 if [ -z "$PLAY_MIN_VERSION_CODE" ]; then
   fail "PLAY_MIN_VERSION_CODE is empty: set it to the last published versionCode"
