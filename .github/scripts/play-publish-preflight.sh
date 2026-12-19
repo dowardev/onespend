@@ -241,9 +241,14 @@ fi
 # leen los tracks de la app.
 #
 # La misma llamada devuelve el estado real de la publicacion: el mayor
-# versionCode vivo. Ese es el piso que ninguna variable del repositorio puede
-# garantizar, porque una variable puede quedar vieja y nadie se entera.
+# versionCode que Play esta sirviendo a los usuarios y, aparte, el mayor
+# versionCode que Play tiene reservado en una release que todavia no sirve
+# (en draft o detenida). El primero es el piso que ninguna variable del
+# repositorio puede garantizar, porque una variable puede quedar vieja y
+# nadie se entera; el segundo no es un piso publicado, pero Play no reutiliza
+# un versionCode que ya recibio, asi que tampoco se puede publicar con el.
 live_published_code=""
+reserved_published_code=""
 if [ "$PLAY_VERIFY_WITH_PLAY" = "required" ]; then
   if ! command -v "$PLAY_OPENSSL" > /dev/null 2>&1; then
     fail "openssl is required to authenticate the Play service account (set PLAY_VERIFY_WITH_PLAY=off to skip the check)"
@@ -269,11 +274,13 @@ if [ "$PLAY_VERIFY_WITH_PLAY" = "required" ]; then
   fi
   rm -f "$account_file"
 
-  IFS=' ' read -r probe_status probe_live_code probe_tracks <<< "$probe_output"
-  if [ "$probe_status" != "OK" ] || ! printf '%s' "$probe_live_code" | grep -Eq '^[0-9]+$'; then
+  IFS=' ' read -r probe_status probe_live_code probe_tracks probe_reserved_code <<< "$probe_output"
+  if [ "$probe_status" != "OK" ] || ! printf '%s' "$probe_live_code" | grep -Eq '^[0-9]+$' \
+    || ! printf '%s' "$probe_reserved_code" | grep -Eq '^[0-9]+$'; then
     fail "the Play credential verification returned an unexpected result: '$probe_output'"
   fi
   live_published_code="$probe_live_code"
+  reserved_published_code="$probe_reserved_code"
 fi
 
 if [ "$PLAY_PREFLIGHT_SCOPE" = "credentials" ]; then
@@ -284,6 +291,9 @@ if [ "$PLAY_PREFLIGHT_SCOPE" = "credentials" ]; then
   echo "  credentials:  service account $account_email"
   if [ -n "$live_published_code" ]; then
     echo "  play state:   live versionCode $live_published_code ($probe_tracks tracks)"
+    if [ "$reserved_published_code" -gt 0 ]; then
+      echo "  reserved:     versionCode $reserved_published_code (a release that is not published to users)"
+    fi
   fi
   exit 0
 fi
@@ -355,6 +365,14 @@ if [ -z "$PLAY_MIN_VERSION_CODE" ]; then
 fi
 if ! printf '%s' "$PLAY_MIN_VERSION_CODE" | grep -Eq '^[0-9]+$'; then
   fail "PLAY_MIN_VERSION_CODE must be a number, got '$PLAY_MIN_VERSION_CODE'"
+fi
+# La forma decimal tiene que ser canonica. Bash lee un numero con ceros a la
+# izquierda como octal: un valor como 08300 no es un numero valido en esa
+# base, la comparacion con -le o -gt devuelve error y estado falso, y el
+# piso se compararia contra nada. Un valor no canonico se rechaza antes de
+# comparar, no despues.
+if ! printf '%s' "$PLAY_MIN_VERSION_CODE" | grep -Eq '^(0|[1-9][0-9]*)$'; then
+  fail "PLAY_MIN_VERSION_CODE must be a decimal number without leading zeros, got '$PLAY_MIN_VERSION_CODE'"
 fi
 
 # ---------------------------------------------- piso de versionCode publicado
@@ -468,7 +486,7 @@ published_floor="${published_floor//[^0-9]/}"
 effective_floor="$PLAY_MIN_VERSION_CODE"
 floor_source="PLAY_MIN_VERSION_CODE"
 if [ -n "$published_floor" ]; then
-  if [ "$published_floor" -gt "$effective_floor" ]; then
+  if [ "$((10#$published_floor))" -gt "$((10#$effective_floor))" ]; then
     effective_floor="$published_floor"
     floor_source="the release history of the repository"
   else
@@ -482,8 +500,12 @@ fi
 # alguien mantenga una variable al dia. Si el estado vivo ya tiene un
 # versionCode mayor, ese es el piso, y una release con un versionCode igual o
 # menor se rechaza antes de tocar la API.
+#
+# Toda la aritmetica es decimal explicita (10#): con un operando que tenga
+# ceros a la izquierda bash lo leeria como octal, la comparacion devolveria
+# error y estado falso, y el piso no se compararia contra nada.
 if [ -n "$live_published_code" ]; then
-  if [ "$live_published_code" -gt "$effective_floor" ]; then
+  if [ "$((10#$live_published_code))" -gt "$((10#$effective_floor))" ]; then
     effective_floor="$live_published_code"
     floor_source="the live state of Google Play"
   else
@@ -491,8 +513,17 @@ if [ -n "$live_published_code" ]; then
   fi
 fi
 
-if [ "$version_code" -le "$effective_floor" ]; then
+if [ "$((10#$version_code))" -le "$((10#$effective_floor))" ]; then
   fail "versionCode $version_code is not greater than the last published versionCode $effective_floor ($floor_source)"
+fi
+
+# Un versionCode que Play ya recibio no se puede volver a usar, y no solo el
+# de una release viva: tambien el de una release en draft (todavia no se
+# sirve a los usuarios) o detenida (ya no se sirve). Por eso se revisa aparte
+# del piso publicado, con su propio mensaje: no es un versionCode publicado,
+# pero si esta consumido.
+if [ -n "$reserved_published_code" ] && [ "$((10#$reserved_published_code))" -ge "$((10#$version_code))" ]; then
+  fail "versionCode $version_code is not greater than the versionCode $reserved_published_code that Google Play already reserved in a release that is not published to users: Play does not reuse a versionCode it already received"
 fi
 
 # ------------------------------------------------------------------- AAB
@@ -712,6 +743,9 @@ echo "$script_name: OK"
 echo "  credentials:  service account $account_email"
 if [ -n "$live_published_code" ]; then
   echo "  play state:   live versionCode $live_published_code ($probe_tracks tracks)"
+  if [ "$reserved_published_code" -gt 0 ]; then
+    echo "  reserved:     versionCode $reserved_published_code (a release that is not published to users)"
+  fi
 fi
 echo "  tag:          $PLAY_TAG"
 echo "  version:      $package_version (versionCode $version_code)"

@@ -9,15 +9,26 @@ Responde a dos preguntas que el preflight no podia responder por si solo:
      clave que ya no corresponde a la cuenta fallan aca, con un mensaje
      preciso, en vez de fallar mas tarde en la API de Play.
   2. ¿Que versionCode esta publicado de verdad?  Se leen los tracks de la
-     app y se toma el mayor versionCode vivo. Ese es el piso real de la
-     publicacion: una variable del repositorio puede quedar vieja, el estado
-     de Play no.
+     app y se mira el estado de cada release: solo una release que Play
+     esta sirviendo a los usuarios (inProgress, completed) cuenta como
+     publicada. Ese es el piso real de la publicacion: una variable del
+     repositorio puede quedar vieja, el estado de Play no.
+
+     Una release en draft (aun no se sirve a nadie) o detenida (halted, ya no
+     se sirve a nadie) no esta publicada, asi que no se presenta como tal.
+     Sus versionCodes estan igual consumidos: Google Play no reutiliza un
+     versionCode que ya recibio, en ningun track, ni siquiera en una release
+     en draft. Por eso el script informa los dos numeros y deja que el
+     preflight distinga uno del otro.
 
 El script solo usa la biblioteca estandar. Imprime en stdout:
 
-    OK <versionCode_publicado> <cantidad_de_tracks>
+    OK <versionCode_publicado> <cantidad_de_tracks> <versionCode_reservado>
 
-y en stderr el motivo del fallo, con codigo de salida 1.
+donde <versionCode_publicado> es el mayor versionCode de una release que Play
+sirve a los usuarios y <versionCode_reservado> es el mayor versionCode de una
+release que Play todavia no sirve. En stderr el motivo del fallo, con codigo
+de salida 1.
 """
 
 import argparse
@@ -33,6 +44,9 @@ import urllib.parse
 import urllib.request
 
 SCOPE = "https://www.googleapis.com/auth/androidpublisher"
+# Estados de una release segun la API de Play: solo estas dos se sirven a los
+# usuarios (inProgress: a una fraccion de usuarios; completed: a todos).
+LIVE_RELEASE_STATUSES = ("inprogress", "completed")
 DEFAULT_TOKEN_URL = "https://oauth2.googleapis.com/token"
 DEFAULT_PLAY_API_URL = "https://androidpublisher.googleapis.com/androidpublisher/v3/applications"
 
@@ -117,19 +131,46 @@ def fetch_access_token(client_email, private_key_path, token_url, timeout, opens
     return token
 
 
-def fetch_live_version_codes(token, package_name, play_api_url, timeout):
+def version_code_of(entry):
+    """Normaliza un versionCode de la API a entero.
+
+    La API expone los versionCodes de una release como strings, pero una
+    variante del esquema puede traerlos como objetos con el campo
+    versionCode. Las dos formas valen lo mismo.
+    """
+    if isinstance(entry, dict):
+        entry = entry.get("versionCode")
+    try:
+        return int(entry)
+    except (TypeError, ValueError):
+        return None
+
+
+def fetch_release_state(token, package_name, play_api_url, timeout):
+    """Devuelve (tracks, codes_vivos, codes_reservados).
+
+    codes_vivos: versionCodes de releases que Play esta sirviendo a los
+    usuarios (inProgress, completed).
+    codes_reservados: versionCodes de releases que no se sirven a los
+    usuarios: en draft todavia no se servieron, en halted ya no se sirven.
+    """
     url = "%s/%s/tracks" % (play_api_url.rstrip("/"), urllib.parse.quote(package_name))
     response = request_json(url, headers={"Authorization": "Bearer %s" % token}, timeout=timeout)
     tracks = response.get("tracks") or []
-    codes = []
+    live_codes = []
+    reserved_codes = []
     for track in tracks:
         for release in track.get("releases") or []:
-            for code in release.get("versionCodes") or []:
-                try:
-                    codes.append(int(code))
-                except (TypeError, ValueError):
+            status = str(release.get("status") or "").strip().lower()
+            for entry in release.get("versionCodes") or []:
+                number = version_code_of(entry)
+                if number is None:
                     continue
-    return tracks, codes
+                if status in LIVE_RELEASE_STATUSES:
+                    live_codes.append(number)
+                else:
+                    reserved_codes.append(number)
+    return tracks, live_codes, reserved_codes
 
 
 def main():
@@ -177,7 +218,7 @@ def main():
             return 1
 
         try:
-            tracks, codes = fetch_live_version_codes(
+            tracks, live_codes, reserved_codes = fetch_release_state(
                 token, arguments.package_name, arguments.play_api_url, arguments.timeout
             )
         except ProbeError as error:
@@ -188,8 +229,9 @@ def main():
             )
             return 1
 
-        live = max(codes) if codes else 0
-        print("OK %d %d" % (live, len(tracks)))
+        live = max(live_codes) if live_codes else 0
+        reserved = max(reserved_codes) if reserved_codes else 0
+        print("OK %d %d %d" % (live, len(tracks), reserved))
         return 0
     finally:
         if key_file and os.path.exists(key_file):

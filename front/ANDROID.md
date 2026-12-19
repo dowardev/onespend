@@ -173,7 +173,10 @@ Store listing metadata and release notes
   shared with the F-Droid channel:
   - `en-US/` and `es/` hold the store listing copy.
   - `changelogs/<versionCode>.txt` holds the release notes of that version.
-    The current `versionCode` (8200 for `0.82.0`) names the file.
+    The file is named after the `versionCode` of that release (the one
+    declared in `front/package.json`), so every release adds its own file
+    with the number of its build; the number changes with every release and
+    the older files stay as they are.
 - The Play job does **not** upload that metadata yet. Google Play only
   accepts `es-ES`, `es-419` and `es-US` as listing locales, and the shared
   directory uses `es`, so uploading it as-is would fail the whole Play edit

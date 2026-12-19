@@ -551,6 +551,14 @@ run_case "published-floor-ignores-prerelease" 0 "play-publish-preflight: OK" \
   PLAY_REPO_ROOT="$history_repo_rc" \
   PLAY_PACKAGE_JSON_REL="front/package.json"
 
+# ------------------------------------------- forma canonica del minimo
+# El piso se compara en bash, y bash lee un numero con ceros a la izquierda
+# como octal: un valor como 08300 no es un numero valido en esa base, la
+# comparacion devuelve error y estado falso, y el piso no se compararia
+# contra nada. Un valor no canonico tiene que rechazarse, no aceptarse.
+run_case "play-min-version-code-with-leading-zeros" 1 "must be a decimal number without leading zeros" \
+  PLAY_MIN_VERSION_CODE="08300"
+
 # --------------------------------------------------------- identidad
 # La credencial tiene que pertenecer a la identidad documentada: un
 # service account equivocado publicaria con una cuenta que nadie reviso.
@@ -658,6 +666,21 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(404, {"error": {"message": "the application was not found"}})
             return
         codes = "8300" if MODE == "published-8300" else "8200"
+        if MODE in ("draft-8400", "halted-8400", "draft-8000"):
+            # Una release que Play no esta sirviendo a los usuarios: en draft
+            # todavia no se sirvio, en halted ya no se sirve. Sus versionCodes
+            # no son un piso publicado, pero Play ya los recibio y no
+            # reutiliza un versionCode.
+            status = "halted" if MODE == "halted-8400" else "draft"
+            reserved = "8000" if MODE == "draft-8000" else "8400"
+            self.reply(200, {"tracks": [
+                {"track": "internal", "releases": [{"status": "completed", "versionCodes": ["8100"]}]},
+                {"track": "beta", "releases": [
+                    {"status": "completed", "versionCodes": ["8200"]},
+                    {"status": status, "versionCodes": [reserved]},
+                ]},
+            ]})
+            return
         self.reply(200, {"tracks": [
             {"track": "internal", "releases": [{"status": "completed", "versionCodes": ["8100"]}]},
             {"track": "beta", "releases": [{"status": "completed", "versionCodes": [codes]}]},
@@ -713,6 +736,37 @@ if command -v openssl > /dev/null 2>&1 && start_fake_play ok; then
   stop_fake_play
   start_fake_play published-8300
   run_case "play-state-raises-the-floor" 1 "is not greater than the last published versionCode 8300" \
+    PLAY_VERIFY_WITH_PLAY="required" \
+    PLAY_TOKEN_URL="$fake_base/token" \
+    PLAY_PLAY_API_URL="$fake_base/androidpublisher/v3/applications" \
+    PLAY_MIN_VERSION_CODE="8000"
+
+  # Una release que Play no esta sirviendo a los usuarios no es un piso
+  # publicado: su versionCode no aparece como el versionCode vivo de Play.
+  stop_fake_play
+  start_fake_play draft-8000
+  run_case "play-state-draft-is-not-live" 0 "live versionCode 8200" \
+    PLAY_VERIFY_WITH_PLAY="required" \
+    PLAY_TOKEN_URL="$fake_base/token" \
+    PLAY_PLAY_API_URL="$fake_base/androidpublisher/v3/applications" \
+    PLAY_MIN_VERSION_CODE="8000"
+
+  # Un versionCode que Play ya recibio en una release en draft no se puede
+  # volver a usar, pero el motivo no es que este publicado: el mensaje tiene
+  # que decirlo, porque el piso publicado y el reservado son cosas distintas.
+  stop_fake_play
+  start_fake_play draft-8400
+  run_case "play-state-draft-version-code-is-reserved" 1 "that Google Play already reserved in a release that is not published to users" \
+    PLAY_VERIFY_WITH_PLAY="required" \
+    PLAY_TOKEN_URL="$fake_base/token" \
+    PLAY_PLAY_API_URL="$fake_base/androidpublisher/v3/applications" \
+    PLAY_MIN_VERSION_CODE="8000"
+
+  # Una release detenida (halted) tampoco se sirve a los usuarios: su
+  # versionCode tampoco es un piso publicado.
+  stop_fake_play
+  start_fake_play halted-8400
+  run_case "play-state-halted-version-code-is-reserved" 1 "that Google Play already reserved in a release that is not published to users" \
     PLAY_VERIFY_WITH_PLAY="required" \
     PLAY_TOKEN_URL="$fake_base/token" \
     PLAY_PLAY_API_URL="$fake_base/androidpublisher/v3/applications" \
@@ -862,6 +916,18 @@ else
   mapping_case "wiring-credentials" "PLAY_SERVICE_ACCOUNT_JSON: \${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}"
   mapping_case "wiring-identity" "PLAY_EXPECTED_CLIENT_EMAIL: \${{ vars.PLAY_EXPECTED_CLIENT_EMAIL }}"
   mapping_case "wiring-min-version" "PLAY_MIN_VERSION_CODE:"
+
+  # La documentacion no puede congelar el estado de la publicacion: un
+  # versionCode escrito como si fuera el de hoy queda viejo en el primer
+  # release y no hay quien lo note.
+  android_doc="$script_dir/../../front/ANDROID.md"
+  if [ -f "$android_doc" ] && grep -q 'current .versionCode. (' "$android_doc"; then
+    echo "FAIL docs-no-frozen-version-code: front/ANDROID.md states a fixed versionCode as the current one"
+    failed=$((failed + 1))
+  else
+    echo "ok   docs-no-frozen-version-code"
+    passed=$((passed + 1))
+  fi
 
   # The signing material is materialized outside the worktree and deleted
   # before the upload: if it comes back into the tree, a later step could
