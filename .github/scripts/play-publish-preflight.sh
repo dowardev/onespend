@@ -56,11 +56,18 @@
 #   PLAY_TOKEN_URL              endpoint de tokens de Google
 #   PLAY_PLAY_API_URL           endpoint de androidpublisher
 #   PLAY_NETWORK_TIMEOUT        segundos de timeout de red (default 30)
-#   PLAY_PREFLIGHT_SCOPE        full (default) | credentials
+#   PLAY_PREFLIGHT_SCOPE        full (default) | credentials | bundle
 #                               'credentials' valida solo la credencial y la
 #                               identidad: sirve para revalidar la variable
 #                               exacta que fastlane va a consumir, sin repetir
 #                               la parte de tag, version y bundle.
+#                               'bundle' valida el artefacto (la firma, el
+#                               versionCode, la version y el package del AAB)
+#                               y no la credencial: existe para ejercitar el
+#                               camino de release en cada pull request, sin
+#                               una tag y sin una credencial de Play en el
+#                               repositorio. En este scope la verificacion
+#                               contra la API de Play va apagada.
 #   PLAY_AMBIENT_CREDENTIALS    warn (default) | strict | off
 #                               'warn' reporta las credenciales ambientales de
 #                               Google que encuentra y sigue: el upload
@@ -115,8 +122,8 @@ warn() {
 }
 
 case "$PLAY_PREFLIGHT_SCOPE" in
-  full | credentials) ;;
-  *) fail "PLAY_PREFLIGHT_SCOPE must be 'full' or 'credentials', got '$PLAY_PREFLIGHT_SCOPE'" ;;
+  full | credentials | bundle) ;;
+  *) fail "PLAY_PREFLIGHT_SCOPE must be 'full', 'credentials' or 'bundle', got '$PLAY_PREFLIGHT_SCOPE'" ;;
 esac
 
 # La politica de credenciales ambientales es una de tres: un valor mal escrito
@@ -190,47 +197,55 @@ fi
 # 'credentials' es el chequeo temprano que corre antes del build nativo, y la
 # verificacion contra la API (abajo) tiene que poder subir el piso de
 # versionCode publicado.
-if [ -z "$PLAY_SERVICE_ACCOUNT_JSON" ]; then
-  fail "the Play service account JSON is empty"
-fi
-if [ -z "$PLAY_EXPECTED_CLIENT_EMAIL" ]; then
-  fail "PLAY_EXPECTED_CLIENT_EMAIL is empty: set it to the client_email of the service account allowed to publish"
-fi
-if ! printf '%s' "$PLAY_SERVICE_ACCOUNT_JSON" | python3 -c 'import json,sys; json.load(sys.stdin)' 2> /dev/null; then
-  fail "the Play service account JSON is not valid JSON"
-fi
-
-# El service account se lee del JSON, no con un grep: la identidad que
-# publica tiene que ser exactamente la documentada.
-account_email=$(printf '%s' "$PLAY_SERVICE_ACCOUNT_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("client_email") or "")' 2> /dev/null)
-if [ -z "$account_email" ]; then
-  fail "the Play service account JSON has no client_email"
-fi
-if [ "$account_email" != "$PLAY_EXPECTED_CLIENT_EMAIL" ]; then
-  fail "the Play service account is '$account_email' but the expected one is '$PLAY_EXPECTED_CLIENT_EMAIL'"
-fi
-
-account_key=$(printf '%s' "$PLAY_SERVICE_ACCOUNT_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("private_key") or "")' 2> /dev/null)
-if [ -z "$account_key" ]; then
-  fail "the Play service account JSON has no private_key"
-fi
-
-# La clave privada tiene que ser una clave privada usable, no un cuerpo
-# truncado o corrupto: con un cuerpo invalido el upload falla al firmar el
-# JWT, en la API, con un error que no dice cual fue el problema.
-if command -v "$PLAY_OPENSSL" > /dev/null 2>&1; then
-  key_file="$(mktemp "${TMPDIR:-/tmp}/play-publish-key.XXXXXX")" || key_file=""
-  if [ -n "$key_file" ]; then
-    chmod 600 "$key_file"
-    printf '%s\n' "$account_key" > "$key_file"
-    if ! "$PLAY_OPENSSL" pkey -in "$key_file" -noout -check > /dev/null 2>&1; then
-      rm -f "$key_file"
-      fail "the private key of the Play service account is not a usable private key"
-    fi
-    rm -f "$key_file"
+# El scope 'bundle' NO usa esta parte. Existe para ejercitar el camino de
+# release (build nativo, firma con la upload key, preflight del artefacto) en
+# cada pull request, sin una tag de release y sin una credencial de Play en el
+# repositorio. Lo que un bundle no puede decir sin credencial es si la cuenta
+# sirve para publicar, y eso lo responde el scope 'credentials'.
+account_email=""
+if [ "$PLAY_PREFLIGHT_SCOPE" != "bundle" ]; then
+  if [ -z "$PLAY_SERVICE_ACCOUNT_JSON" ]; then
+    fail "the Play service account JSON is empty"
   fi
-else
-  warn "openssl was not found: the private key of the service account could not be validated offline"
+  if [ -z "$PLAY_EXPECTED_CLIENT_EMAIL" ]; then
+    fail "PLAY_EXPECTED_CLIENT_EMAIL is empty: set it to the client_email of the service account allowed to publish"
+  fi
+  if ! printf '%s' "$PLAY_SERVICE_ACCOUNT_JSON" | python3 -c 'import json,sys; json.load(sys.stdin)' 2> /dev/null; then
+    fail "the Play service account JSON is not valid JSON"
+  fi
+
+  # El service account se lee del JSON, no con un grep: la identidad que
+  # publica tiene que ser exactamente la documentada.
+  account_email=$(printf '%s' "$PLAY_SERVICE_ACCOUNT_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("client_email") or "")' 2> /dev/null)
+  if [ -z "$account_email" ]; then
+    fail "the Play service account JSON has no client_email"
+  fi
+  if [ "$account_email" != "$PLAY_EXPECTED_CLIENT_EMAIL" ]; then
+    fail "the Play service account is '$account_email' but the expected one is '$PLAY_EXPECTED_CLIENT_EMAIL'"
+  fi
+
+  account_key=$(printf '%s' "$PLAY_SERVICE_ACCOUNT_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("private_key") or "")' 2> /dev/null)
+  if [ -z "$account_key" ]; then
+    fail "the Play service account JSON has no private_key"
+  fi
+
+  # La clave privada tiene que ser una clave privada usable, no un cuerpo
+  # truncado o corrupto: con un cuerpo invalido el upload falla al firmar el
+  # JWT, en la API, con un error que no dice cual fue el problema.
+  if command -v "$PLAY_OPENSSL" > /dev/null 2>&1; then
+    key_file="$(mktemp "${TMPDIR:-/tmp}/play-publish-key.XXXXXX")" || key_file=""
+    if [ -n "$key_file" ]; then
+      chmod 600 "$key_file"
+      printf '%s\n' "$account_key" > "$key_file"
+      if ! "$PLAY_OPENSSL" pkey -in "$key_file" -noout -check > /dev/null 2>&1; then
+        rm -f "$key_file"
+        fail "the private key of the Play service account is not a usable private key"
+      fi
+      rm -f "$key_file"
+    fi
+  else
+    warn "openssl was not found: the private key of the service account could not be validated offline"
+  fi
 fi
 
 # ------------------------------------------------ verificacion contra Play
@@ -250,6 +265,9 @@ fi
 live_published_code=""
 reserved_published_code=""
 if [ "$PLAY_VERIFY_WITH_PLAY" = "required" ]; then
+  if [ "$PLAY_PREFLIGHT_SCOPE" = "bundle" ]; then
+    fail "the bundle scope does not authenticate against the Play API: set PLAY_VERIFY_WITH_PLAY=off"
+  fi
   if ! command -v "$PLAY_OPENSSL" > /dev/null 2>&1; then
     fail "openssl is required to authenticate the Play service account (set PLAY_VERIFY_WITH_PLAY=off to skip the check)"
   fi
@@ -740,7 +758,9 @@ if [ "$bundle_version_name" != "$package_version" ]; then
 fi
 
 echo "$script_name: OK"
-echo "  credentials:  service account $account_email"
+if [ -n "$account_email" ]; then
+  echo "  credentials:  service account $account_email"
+fi
 if [ -n "$live_published_code" ]; then
   echo "  play state:   live versionCode $live_published_code ($probe_tracks tracks)"
   if [ "$reserved_published_code" -gt 0 ]; then

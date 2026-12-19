@@ -837,6 +837,57 @@ run_case "credentials-scope-identity-mismatch" 1 "but the expected one is" \
 run_case "invalid-scope" 1 "PLAY_PREFLIGHT_SCOPE must be" \
   PLAY_PREFLIGHT_SCOPE="whatever"
 
+# El scope 'bundle' valida el artefacto y no la credencial: existe para
+# ejercitar el camino de release (build nativo, firma, preflight) en cada
+# pull request, sin una tag de release y sin una credencial de Play en el
+# repositorio.
+run_case "bundle-scope-ok" 0 "play-publish-preflight: OK" \
+  PLAY_PREFLIGHT_SCOPE="bundle" \
+  PLAY_SERVICE_ACCOUNT_JSON="" \
+  PLAY_EXPECTED_CLIENT_EMAIL="" \
+  PLAY_VERIFY_WITH_PLAY="off"
+
+# El scope 'bundle' sigue validando el bundle: sin la firma esperada, el
+# artefacto se rechaza igual.
+run_case "bundle-scope-checks-the-signature" 1 "is signed with" \
+  PLAY_PREFLIGHT_SCOPE="bundle" \
+  PLAY_SERVICE_ACCOUNT_JSON="" \
+  PLAY_EXPECTED_CLIENT_EMAIL="" \
+  PLAY_EXPECTED_CERT_SHA1="AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99"
+
+# El scope 'bundle' no autentica contra la API de Play: la credencial no
+# esta, y en este scope no hace falta.
+run_case "bundle-scope-rejects-the-play-api" 1 "does not authenticate against the Play API" \
+  PLAY_PREFLIGHT_SCOPE="bundle" \
+  PLAY_SERVICE_ACCOUNT_JSON="" \
+  PLAY_EXPECTED_CLIENT_EMAIL="" \
+  PLAY_VERIFY_WITH_PLAY="required"
+
+# El scope 'bundle' no imprime una identidad de cuenta: no leyo ninguna.
+bundle_package="$work_dir/package-bundle-without-identity.json"
+make_package_json "$bundle_package" "0.83.0" "8300"
+bundle_output=$(env \
+  PLAY_TAG="v0.83.0" \
+  PLAY_PACKAGE_JSON="$bundle_package" \
+  PLAY_PACKAGE_NAME="com.dowardev.onespend" \
+  PLAY_MIN_VERSION_CODE="8200" \
+  PLAY_AAB_PATH="$signed_aab" \
+  PLAY_EXPECTED_CERT_SHA1="$fixture_sha1" \
+  PLAY_EXPECTED_CERT_SHA256="$fixture_sha256" \
+  PLAY_SERVICE_ACCOUNT_JSON="" \
+  PLAY_EXPECTED_CLIENT_EMAIL="" \
+  PLAY_VERIFY_WITH_PLAY="off" \
+  PLAY_PREFLIGHT_SCOPE="bundle" \
+  bash "$script" 2>&1)
+if printf '%s' "$bundle_output" | grep -q "service account"; then
+  echo "FAIL bundle-scope-without-identity: the bundle scope reported a service account"
+  echo "     output: $bundle_output"
+  failed=$((failed + 1))
+else
+  echo "ok   bundle-scope-without-identity"
+  passed=$((passed + 1))
+fi
+
 # ------------------------------------------------------------ workflow wiring
 
 # The workflow that calls the script must pass the credentials and the target:
@@ -916,6 +967,64 @@ else
   mapping_case "wiring-credentials" "PLAY_SERVICE_ACCOUNT_JSON: \${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}"
   mapping_case "wiring-identity" "PLAY_EXPECTED_CLIENT_EMAIL: \${{ vars.PLAY_EXPECTED_CLIENT_EMAIL }}"
   mapping_case "wiring-min-version" "PLAY_MIN_VERSION_CODE:"
+
+  # El job que construye y valida el bundle en cada pull request usa el scope
+  # 'bundle' y apaga la verificacion contra la API: la credencial no se
+  # prueba ahi, se prueba en el scope 'credentials'.
+  bundle_block="$(job_block android_play_bundle)"
+  if [ -z "$bundle_block" ]; then
+    echo "FAIL wiring-bundle-job: the workflow has no android_play_bundle job"
+    failed=$((failed + 1))
+  else
+    bundle_mapping_case() {
+      local name="$1" expected="$2"
+      if ! printf '%s' "$bundle_block" | grep -qF "$expected"; then
+        echo "FAIL $name: the android_play_bundle job does not map $expected"
+        failed=$((failed + 1))
+        return
+      fi
+      echo "ok   $name"
+      passed=$((passed + 1))
+    }
+
+    bundle_mapping_case "wiring-bundle-scope" "PLAY_PREFLIGHT_SCOPE: bundle"
+    bundle_mapping_case "wiring-bundle-no-play-api" "PLAY_VERIFY_WITH_PLAY: off"
+    bundle_mapping_case "wiring-bundle-cert" "PLAY_EXPECTED_CERT_SHA1:"
+    bundle_mapping_case "wiring-bundle-builds" "bundleRelease"
+    bundle_mapping_case "wiring-bundle-signs" "PLAY_KEYSTORE_BASE64"
+
+    # La credencial no hace falta para validar el bundle: si este job
+    # empieza a exigirla, el chequeo vuelve a depender de un secret que no
+    # existe y el pull request queda rojo por una razon que no es del
+    # artefacto.
+    if printf '%s' "$bundle_block" | grep -q "PLAY_SERVICE_ACCOUNT_JSON"; then
+      echo "FAIL wiring-bundle-without-credentials: the android_play_bundle job maps the Play service account"
+      failed=$((failed + 1))
+    else
+      echo "ok   wiring-bundle-without-credentials"
+      passed=$((passed + 1))
+    fi
+
+    # Este job no publica: un job que sube a Play sin la aprobacion del
+    # environment 'production' seria una puerta trasera a la publicacion.
+    if printf '%s' "$bundle_block" | grep -q "fastlane supply"; then
+      echo "FAIL wiring-bundle-does-not-publish: the android_play_bundle job uploads to Play"
+      failed=$((failed + 1))
+    else
+      echo "ok   wiring-bundle-does-not-publish"
+      passed=$((passed + 1))
+    fi
+
+    # Este job no pide la aprobacion del environment de produccion: su
+    # unico trabajo es construir y validar el artefacto.
+    if printf '%s' "$bundle_block" | grep -q "environment: production"; then
+      echo "FAIL wiring-bundle-without-production-environment: the android_play_bundle job requires the production approval"
+      failed=$((failed + 1))
+    else
+      echo "ok   wiring-bundle-without-production-environment"
+      passed=$((passed + 1))
+    fi
+  fi
 
   # La documentacion no puede congelar el estado de la publicacion: un
   # versionCode escrito como si fuera el de hoy queda viejo en el primer

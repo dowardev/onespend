@@ -490,6 +490,199 @@ jobs:
           PLAY_PREFLIGHT_SCOPE: credentials
         run: bash .github/scripts/play-publish-preflight.sh
 
+  # ============================================================
+  # STAGE: play (artefacto firmado, sin publicar)
+  # ============================================================
+
+  # El bundle que Google Play recibiria se construye y se firma en cada pull
+  # request que toca la ruta de release de Android.
+  #
+  # El job que publica no puede hacerlo: solo corre bajo una tag de release,
+  # y una tag no se corta hasta que el release esta revisado. O sea que el
+  # camino completo (build nativo, cap sync, firma con la upload key,
+  # preflight del artefacto) no se ejercitaba NUNCA hasta la corrida que
+  # publica: si algo de ese camino estaba roto, se descubria con la tag ya
+  # cortada, con el release a medias.
+  #
+  # Este job hace exactamente eso y se detiene antes de la API de Play:
+  # construye el AAB, lo firma con la upload key real, y corre el preflight
+  # completo con el scope 'bundle' (el artefacto se valida, la credencial no:
+  # un bundle se puede firmar y verificar sin publicar). Lo que demuestra es
+  # que el artefacto que se subiria es el que se cree: la firma es la que
+  # Play va a comparar (SHA-1 y SHA-256), el versionCode y el package del
+  # bundle son los del package.json, y el material de firma no queda en el
+  # arbol de trabajo.
+  #
+  # El piso de versionCode PUBLISHED no se comprueba aqui: es una pregunta
+  # del release (que versionCode esta sirviendo Play), no del artefacto. Lo
+  # comprueba el job que publica, con el valor real de
+  # PLAY_MIN_VERSION_CODE y con la verificacion contra la API.
+  #
+  # Solo corre si el pull request toca la ruta de release: un PR que no toca
+  # el bundle no paga el build nativo.
+  android_play_bundle:
+    name: android_play_bundle
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    steps:
+      # Con historial completo: el preflight deduce el piso de versionCode
+      # ya publicado del historial de releases del repositorio, y la
+      # diferencia con la base del pull request necesita el historial.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Decide whether the Android release path changed
+        id: scope
+        run: |
+          set -euo pipefail
+          base="origin/${{ github.event.pull_request.base.ref }}"
+          if ! git rev-parse --verify --quiet "$base" > /dev/null; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+            echo "the base ref '$base' could not be read: the bundle is rebuilt to be safe"
+            exit 0
+          fi
+          changed=$(git diff --name-only "$base...HEAD")
+          if printf '%s\n' "$changed" | grep -Eq '^(front/android/|front/src/|front/package\.json|front/pnpm-lock\.yaml|\.github/workflows/ci\.yml|\.github/scripts/play-)'; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+            printf 'the Android release path changed in this pull request:\n%s\n' "$changed"
+          else
+            echo "build=false" >> "$GITHUB_OUTPUT"
+            echo "the Android release path did not change in this pull request: the bundle is not rebuilt"
+          fi
+
+      # El build nativo usa JDK 21, igual que el buildserver de F-Droid
+      # (front/mise.toml fija java 21).
+      - uses: actions/setup-java@v4
+        if: steps.scope.outputs.build == 'true'
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: pnpm/action-setup@v4
+        if: steps.scope.outputs.build == 'true'
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - uses: actions/setup-node@v4
+        if: steps.scope.outputs.build == 'true'
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+          cache-dependency-path: front/pnpm-lock.yaml
+
+      # AGP 8.13 pide build-tools 35.0.0 o superior y compileSdk 36.
+      - name: Install the Android SDK
+        if: steps.scope.outputs.build == 'true'
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools platforms;android-36 build-tools;35.0.0'
+
+      - name: Install dependencies
+        if: steps.scope.outputs.build == 'true'
+        working-directory: front
+        run: pnpm install --frozen-lockfile
+
+      # `build:native` (no `build`) porque el cliente SSO nativo es distinto
+      # del web: el server valida redirect_url por match exacto.
+      - name: Build the native app
+        if: steps.scope.outputs.build == 'true'
+        working-directory: front
+        env:
+          VITE_API_URL: ${{ vars.VITE_API_URL }}
+          VITE_SSO_URL: ${{ vars.VITE_SSO_URL }}
+          VITE_SSO_FRONTEND_URL: ${{ vars.VITE_SSO_FRONTEND_URL }}
+          SSO_CLIENT_ID_NATIVE: ${{ vars.SSO_CLIENT_ID_NATIVE }}
+        run: |
+          if [ -z "$SSO_CLIENT_ID_NATIVE" ]; then
+            echo "::error::SSO_CLIENT_ID_NATIVE is not set: the native build would ship the WEB client id" >&2
+            exit 1
+          fi
+          pnpm run build:native
+
+      - name: Sync the Capacitor project
+        if: steps.scope.outputs.build == 'true'
+        working-directory: front
+        run: npx cap sync android
+
+      # La firma del release se resuelve por variables de entorno
+      # (KEYSTORE_FILE / KEYSTORE_PASSWORD / KEY_ALIAS). El
+      # `front/android/keystore.properties` local (gitignored) tiene prioridad
+      # sobre ellas, asi que si estuviera presente en el runner la firma
+      # seria la de ese archivo y no la de la upload key. En CI no debe
+      # existir: si existe, la build no seria deterministica.
+      - name: Assert the signing inputs are deterministic
+        if: steps.scope.outputs.build == 'true'
+        run: |
+          set -euo pipefail
+          if [ -f front/android/keystore.properties ]; then
+            echo "::error::front/android/keystore.properties exists and would override the CI signing inputs" >&2
+            exit 1
+          fi
+
+      # La keystore de upload llega como secret (base64) y se materializa
+      # FUERA del worktree, en el directorio temporal del runner.
+      - name: Restore the upload keystore
+        if: steps.scope.outputs.build == 'true'
+        env:
+          PLAY_KEYSTORE_BASE64: ${{ secrets.PLAY_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          keystore_path="$RUNNER_TEMP/onespend-upload.keystore"
+          printf '%s' "$PLAY_KEYSTORE_BASE64" | base64 -d > "$keystore_path"
+          test -s "$keystore_path"
+          chmod 600 "$keystore_path"
+
+      - name: Build the signed Android App Bundle
+        if: steps.scope.outputs.build == 'true'
+        working-directory: front/android
+        env:
+          KEYSTORE_FILE: ${{ runner.temp }}/onespend-upload.keystore
+          KEYSTORE_PASSWORD: ${{ secrets.PLAY_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ vars.PLAY_KEY_ALIAS }}
+        run: ./gradlew bundleRelease --no-daemon
+
+      # El material de firma ya no hace falta: se borra antes del preflight,
+      # para que ningun paso posterior lo tenga en disco.
+      - name: Remove the signing material
+        if: always() && steps.scope.outputs.build == 'true'
+        run: |
+          set -euo pipefail
+          rm -f "$RUNNER_TEMP/onespend-upload.keystore"
+          test ! -e "$RUNNER_TEMP/onespend-upload.keystore"
+          echo "the signing material is out of the worktree"
+
+      # El tag de esta comprobacion es sintetico: sale de la version del
+      # package.json. No hay release todavia, pero la coherencia entre la
+      # version del tag y la del paquete se comprueba igual.
+      - name: Read the app version
+        id: manifest
+        if: steps.scope.outputs.build == 'true'
+        working-directory: front
+        run: |
+          version=$(node -p "require('./package.json').version")
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+
+      # Preflight del artefacto: scope 'bundle' (sin credencial, sin API) con
+      # la verificacion contra Play apagada. El piso se pone en 0 a proposito:
+      # el piso PUBLISHED lo comprueba el job que publica, con el valor real
+      # de PLAY_MIN_VERSION_CODE y con la API de Play.
+      - name: Preflight the bundle
+        if: steps.scope.outputs.build == 'true'
+        env:
+          PLAY_TAG: ${{ steps.manifest.outputs.tag }}
+          PLAY_AAB_PATH: front/android/app/build/outputs/bundle/release/app-release.aab
+          PLAY_EXPECTED_CERT_SHA1: ${{ vars.PLAY_UPLOAD_KEY_SHA1 }}
+          PLAY_EXPECTED_CERT_SHA256: ${{ vars.PLAY_UPLOAD_KEY_SHA256 }}
+          PLAY_MIN_VERSION_CODE: '0'
+          PLAY_PACKAGE_NAME: ${{ vars.PLAY_PACKAGE_NAME || 'com.dowardev.onespend' }}
+          PLAY_VERIFY_WITH_PLAY: off
+          PLAY_PREFLIGHT_SCOPE: bundle
+        run: bash .github/scripts/play-publish-preflight.sh
+
   backend_deploy:
     name: backend_deploy
     runs-on: ubuntu-latest
