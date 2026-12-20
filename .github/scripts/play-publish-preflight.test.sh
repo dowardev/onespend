@@ -408,7 +408,7 @@ run_case() {
     failed=$((failed + 1))
     return
   fi
-  if ! printf '%s' "$output" | grep -qF "$expected_message"; then
+  if ! grep -qF "$expected_message" <<<"$output"; then
     echo "FAIL $name: expected the message to contain '$expected_message'"
     echo "     output: $output"
     failed=$((failed + 1))
@@ -915,7 +915,7 @@ bundle_output=$(env \
   PLAY_VERIFY_WITH_PLAY="off" \
   PLAY_PREFLIGHT_SCOPE="bundle" \
   bash "$script" 2>&1)
-if printf '%s' "$bundle_output" | grep -q "service account"; then
+if grep -q "service account" <<<"$bundle_output"; then
   echo "FAIL bundle-scope-without-identity: the bundle scope reported a service account"
   echo "     output: $bundle_output"
   failed=$((failed + 1))
@@ -973,7 +973,7 @@ else
     missing=""
     for var in PLAY_TAG PLAY_AAB_PATH PLAY_EXPECTED_CERT_SHA1 PLAY_SERVICE_ACCOUNT_JSON \
       PLAY_EXPECTED_CLIENT_EMAIL PLAY_MIN_VERSION_CODE; do
-      printf '%s' "$publish_block" | grep -q "^ *\($var\):" || missing="$missing $var"
+      grep -q "^ *\($var\):" <<<"$publish_block" || missing="$missing $var"
     done
     if [ -n "$missing" ]; then
       echo "FAIL workflow-wiring: the android_play_publish job does not map:$missing"
@@ -988,7 +988,7 @@ else
   # in another job is not a wiring of this one.
   mapping_case() {
     local name="$1" expected="$2"
-    if ! printf '%s' "$publish_block" | grep -qF "$expected"; then
+    if ! grep -qF -- "$expected" <<<"$publish_block"; then
       echo "FAIL $name: the android_play_publish job does not map $expected"
       failed=$((failed + 1))
       return
@@ -1014,7 +1014,7 @@ else
   else
     bundle_mapping_case() {
       local name="$1" expected="$2"
-      if ! printf '%s' "$bundle_block" | grep -qF "$expected"; then
+      if ! grep -qF -- "$expected" <<<"$bundle_block"; then
         echo "FAIL $name: the android_play_bundle job does not map $expected"
         failed=$((failed + 1))
         return
@@ -1033,7 +1033,7 @@ else
     # empieza a exigirla, el chequeo vuelve a depender de un secret que no
     # existe y el pull request queda rojo por una razon que no es del
     # artefacto.
-    if printf '%s' "$bundle_block" | grep -q "PLAY_SERVICE_ACCOUNT_JSON"; then
+    if grep -q "PLAY_SERVICE_ACCOUNT_JSON" <<<"$bundle_block"; then
       echo "FAIL wiring-bundle-without-credentials: the android_play_bundle job maps the Play service account"
       failed=$((failed + 1))
     else
@@ -1043,7 +1043,7 @@ else
 
     # Este job no publica: un job que sube a Play sin la aprobacion del
     # environment 'production' seria una puerta trasera a la publicacion.
-    if printf '%s' "$bundle_block" | grep -q "fastlane supply"; then
+    if grep -q "fastlane supply" <<<"$bundle_block"; then
       echo "FAIL wiring-bundle-does-not-publish: the android_play_bundle job uploads to Play"
       failed=$((failed + 1))
     else
@@ -1053,13 +1053,98 @@ else
 
     # Este job no pide la aprobacion del environment de produccion: su
     # unico trabajo es construir y validar el artefacto.
-    if printf '%s' "$bundle_block" | grep -q "environment: production"; then
+    if grep -q "environment: production" <<<"$bundle_block"; then
       echo "FAIL wiring-bundle-without-production-environment: the android_play_bundle job requires the production approval"
       failed=$((failed + 1))
     else
       echo "ok   wiring-bundle-without-production-environment"
       passed=$((passed + 1))
     fi
+  fi
+
+  # El job de validacion manual es el UNICO que junta la credencial de Play
+  # con el camino de upload. Corre solo por dispatch manual, no pide la
+  # aprobacion de 'production' y no crea un release: sube el bundle para que
+  # Play lo valide (`--validate_only`), sin `--track` ni `--release_status`.
+  validate_block="$(job_block android_play_validate)"
+  if [ -z "$validate_block" ]; then
+    echo "FAIL wiring-validate-job: the workflow has no android_play_validate job"
+    failed=$((failed + 1))
+  else
+    validate_mapping_case() {
+      local name="$1" expected="$2"
+      # '--' separa las opciones de grep del patron: un valor esperado que
+      # empieza con '--' (un flag de fastlane, por ejemplo) no es una opcion.
+      if ! grep -qF -- "$expected" <<<"$validate_block"; then
+        echo "FAIL $name: the android_play_validate job does not map $expected"
+        failed=$((failed + 1))
+        return
+      fi
+      echo "ok   $name"
+      passed=$((passed + 1))
+    }
+
+    validate_mapping_case "wiring-validate-credentials" "SUPPLY_JSON_KEY_DATA: \${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}"
+    validate_mapping_case "wiring-validate-only" "--validate_only"
+    validate_mapping_case "wiring-validate-bundle" "play-aab/app-release.aab"
+    validate_mapping_case "wiring-validate-manual" "github.event_name == 'workflow_dispatch'"
+    validate_mapping_case "wiring-validate-identity" "PLAY_EXPECTED_CLIENT_EMAIL: \${{ vars.PLAY_EXPECTED_CLIENT_EMAIL }}"
+
+    # No publica: un release en un track desde la validacion seria una puerta
+    # trasera a la publicacion, sin la aprobacion de 'production'.
+    if grep -qE '^[[:space:]]+--(track|release_status)' <<<"$validate_block"; then
+      echo "FAIL wiring-validate-no-release: the android_play_validate job creates a release"
+      failed=$((failed + 1))
+    else
+      echo "ok   wiring-validate-no-release"
+      passed=$((passed + 1))
+    fi
+
+    # La validacion pide la MISMA aprobacion que el job que publica. La
+    # credencial de Play es un secret del environment 'production', no del
+    # repositorio: un job que no declara ese environment no la ve, y la
+    # aprobacion humana con su branch policy son la frontera server-side.
+    #
+    # El match va anclado a la clave real del job: un comentario que mencione
+    # el environment no cuenta como la proteccion.
+    if grep -qE '^[[:space:]]*environment: production[[:space:]]*$' <<<"$validate_block"; then
+      echo "ok   wiring-validate-with-production-environment"
+      passed=$((passed + 1))
+    else
+      echo "FAIL wiring-validate-with-production-environment: the android_play_validate job does not require the production approval"
+      failed=$((failed + 1))
+    fi
+  fi
+
+  # La credencial de Play no puede quedar disponible para el workflow
+  # completo de una ref arbitraria. Mientras fue un secret del repositorio,
+  # cualquier job de cualquier ref la veia; como secret del environment
+  # 'production' solo la ven los jobs que declaran ese environment, y solo
+  # despues de la aprobacion humana. Este chequeo es el que impide que
+  # vuelva a colarse en un job sin environment.
+  credential_jobs="$(awk '
+    /^  [a-zA-Z0-9_-]+:$/ {
+      if (name != "" && has_credential && !has_env) print name
+      name = $1
+      sub(/:$/, "", name)
+      has_credential = 0
+      has_env = 0
+      next
+    }
+    {
+      if ($0 ~ /PLAY_SERVICE_ACCOUNT_JSON|SUPPLY_JSON_KEY_DATA/) has_credential = 1
+      if ($0 ~ /^[[:space:]]*environment: production[[:space:]]*$/) has_env = 1
+    }
+    END {
+      if (name != "" && has_credential && !has_env) print name
+    }
+  ' "$workflow_file")"
+  if [ -n "$credential_jobs" ]; then
+    echo "FAIL wiring-credential-requires-production-environment: these jobs map the Play credential without the production environment:$(echo $credential_jobs)"
+    failed=$((failed + 1))
+  else
+    echo "ok   wiring-credential-requires-production-environment"
+    passed=$((passed + 1))
   fi
 
   # La documentacion no puede congelar el estado de la publicacion: un
@@ -1092,7 +1177,7 @@ else
 
   # The cleanup of the signing material has to run even when the job fails:
   # otherwise the keystore stays on the runner.
-  if printf '%s' "$publish_block" | grep -A 3 "Remove the signing material" | grep -q "if: always()"; then
+  if grep -A 3 "Remove the signing material" <<<"$publish_block" | grep -c "if: always()" > /dev/null; then
     echo "ok   wiring-keystore-cleanup-always"
     passed=$((passed + 1))
   else
@@ -1102,8 +1187,8 @@ else
 
   # The upload keystore must not exist while the build scripts run: a script
   # of the build could read it. It is restored right before the signing.
-  build_line=$(printf '%s' "$publish_block" | grep -n "Build the native app" | head -n 1 | cut -d: -f1)
-  keystore_line=$(printf '%s' "$publish_block" | grep -n "Restore the upload keystore" | head -n 1 | cut -d: -f1)
+  build_line=$(grep -n "Build the native app" <<<"$publish_block" | head -n 1 | cut -d: -f1)
+  keystore_line=$(grep -n "Restore the upload keystore" <<<"$publish_block" | head -n 1 | cut -d: -f1)
   if [ -z "$build_line" ] || [ -z "$keystore_line" ] || [ "$keystore_line" -le "$build_line" ]; then
     echo "FAIL wiring-keystore-after-build: the upload keystore is restored before the native build"
     failed=$((failed + 1))
@@ -1115,7 +1200,7 @@ else
   # Fastlane is installed before the build: if Ruby or the gem cannot be
   # installed, the failure has to come before spending minutes compiling a
   # bundle that could not be uploaded.
-  fastlane_line=$(printf '%s' "$publish_block" | grep -n "Install Fastlane" | head -n 1 | cut -d: -f1)
+  fastlane_line=$(grep -n "Install Fastlane" <<<"$publish_block" | head -n 1 | cut -d: -f1)
   if [ -z "$fastlane_line" ] || [ -z "$build_line" ] || [ "$fastlane_line" -ge "$build_line" ]; then
     echo "FAIL wiring-toolchain-before-build: Fastlane is installed after the native build"
     failed=$((failed + 1))
@@ -1127,7 +1212,7 @@ else
   # The credential is authenticated against the Play API before the build: a
   # credential that cannot authenticate has to fail in seconds, and not after
   # a complete native build.
-  credential_line=$(printf '%s' "$publish_block" | grep -n "Verify the Play credential" | head -n 1 | cut -d: -f1)
+  credential_line=$(grep -n "Verify the Play credential" <<<"$publish_block" | head -n 1 | cut -d: -f1)
   if [ -z "$credential_line" ] || [ -z "$build_line" ] || [ "$credential_line" -ge "$build_line" ]; then
     echo "FAIL wiring-credential-verified-before-build: the Play credential is not verified before the native build"
     failed=$((failed + 1))
@@ -1152,7 +1237,7 @@ else
     echo "FAIL wiring-credential-step-package-name: the workflow has no step named 'Verify the upload credential'"
     failed=$((failed + 1))
   else
-    if printf '%s' "$credential_step_block" | grep -qF "PLAY_PACKAGE_NAME: \${{ vars.PLAY_PACKAGE_NAME || 'com.dowardev.onespend' }}"; then
+    if grep -qF "PLAY_PACKAGE_NAME: \${{ vars.PLAY_PACKAGE_NAME || 'com.dowardev.onespend' }}" <<<"$credential_step_block"; then
       echo "ok   wiring-credential-step-package-name"
       passed=$((passed + 1))
     else
@@ -1163,7 +1248,7 @@ else
     # The literal is wanted, not its expansion: the step has to pass the
     # variable it maps, not the value it holds.
     # shellcheck disable=SC2016
-    if printf '%s' "$credential_step_block" | grep -qF 'PLAY_PACKAGE_NAME="$PLAY_PACKAGE_NAME"'; then
+    if grep -qF 'PLAY_PACKAGE_NAME="$PLAY_PACKAGE_NAME"' <<<"$credential_step_block"; then
       echo "ok   wiring-credential-step-package-name-passed"
       passed=$((passed + 1))
     else
@@ -1229,14 +1314,14 @@ else
   # read the same one, or the workflow can select a release that the preflight
   # then rejects.
   gate_block="$(job_block release_gate)"
-  if printf '%s' "$gate_block" | grep -q "release-tag.sh"; then
+  if grep -q "release-tag.sh" <<<"$gate_block"; then
     echo "ok   wiring-shared-tag-grammar"
     passed=$((passed + 1))
   else
     echo "FAIL wiring-shared-tag-grammar: the release_gate job does not use .github/scripts/release-tag.sh"
     failed=$((failed + 1))
   fi
-  if printf '%s' "$gate_block" | grep -qE '\^v\[0-9\]'; then
+  if grep -qE '\^v\[0-9\]' <<<"$gate_block"; then
     echo "FAIL wiring-no-duplicated-tag-grammar: the release_gate job still carries its own copy of the tag pattern"
     failed=$((failed + 1))
   else
@@ -1264,7 +1349,7 @@ else
   fi
   # The gate reads the shared grammar from the repository: without a checkout
   # the script is not on disk and the gate rejects every tag.
-  if printf '%s' "$gate_block" | grep -q "actions/checkout"; then
+  if grep -q "actions/checkout" <<<"$gate_block"; then
     echo "ok   wiring-release-gate-checkout"
     passed=$((passed + 1))
   else

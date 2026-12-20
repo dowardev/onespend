@@ -42,6 +42,16 @@ on:
         description: 'Tag to roll back to (empty = previous tag computed automatically)'
         required: false
         type: string
+      play_validate:
+        description: 'Validate the signed Android bundle against Google Play without publishing (no tag, no release)'
+        required: false
+        default: false
+        type: boolean
+      play_state:
+        description: 'Check the Play credential and the live Play state (read only, nothing is uploaded)'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -482,8 +492,8 @@ jobs:
   # STAGE: play (estado y credencial, sin publicar)
   # ============================================================
 
-  # La credencial de Google Play y el estado real de la app se verifican en
-  # cada PR del repositorio, no solo cuando hay una tag de release.
+  # La credencial de Google Play y el estado real de la app se verifican por
+  # dispatch manual, con la misma aprobacion que la publicacion.
   #
   # Motivo: el chequeo de credencial vivia unicamente dentro del job que sube
   # a Play, y ese job solo corre bajo una tag. Un problema de credencial, de
@@ -492,18 +502,23 @@ jobs:
   # para corregir antes de tocar la API de Play.
   #
   # Este job NO publica. No llega a la API de escritura de Play, no compila el
-  # bundle, no pide el environment production y no consume ningun secret de
-  # firma: solo verifica la credencial y lee el estado que Play tiene ahora
-  # (versionCode vivo, versionCode reservado, tracks), y lo imprime.
+  # bundle y no consume ningun secret de firma: solo verifica la credencial y
+  # lee el estado que Play tiene ahora (versionCode vivo, versionCode
+  # reservado, tracks), y lo imprime.
   #
-  # Corre solo en PRs del mismo repositorio: un PR de un fork no tiene los
-  # secrets del repositorio, y un chequeo que falla por eso no informa nada
-  # del estado de Play.
+  # Corre solo por dispatch manual y con `environment: production`. La
+  # credencial de Play es un secret del environment 'production', no del
+  # repositorio: un job que no declara ese environment no la ve, y la
+  # aprobacion humana con su branch policy son la frontera server-side. Por
+  # eso este chequeo no puede correr en cada PR: para eso habria que
+  # devolver la credencial a un secret del repositorio, que queda disponible
+  # para el workflow completo de cualquier ref.
   android_play_state:
     name: android_play_state
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    environment: production
+    if: github.event_name == 'workflow_dispatch' && inputs.play_state == true
     steps:
       - uses: actions/checkout@v4
 
@@ -552,7 +567,9 @@ jobs:
     name: android_play_bundle
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    if: >-
+      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
+      || (github.event_name == 'workflow_dispatch' && inputs.play_validate == true)
     steps:
       # Con historial completo: el preflight deduce el piso de versionCode
       # ya publicado del historial de releases del repositorio, y la
@@ -566,6 +583,14 @@ jobs:
         id: scope
         run: |
           set -euo pipefail
+          # La validacion manual contra Play no viene de un pull request:
+          # construye el bundle siempre, porque el objetivo es validar el
+          # artefacto de este ref contra la API de Play.
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+            echo "the manual Play validation always rebuilds the bundle"
+            exit 0
+          fi
           base="origin/${{ github.event.pull_request.base.ref }}"
           if ! git rev-parse --verify --quiet "$base" > /dev/null; then
             echo "build=true" >> "$GITHUB_OUTPUT"
@@ -710,6 +735,136 @@ jobs:
           PLAY_VERIFY_WITH_PLAY: off
           PLAY_PREFLIGHT_SCOPE: bundle
         run: bash .github/scripts/play-publish-preflight.sh
+
+      # El bundle firmado se pasa al job de validacion por artifact. El
+      # artifact se sube solo en la corrida manual: en un pull request no hay
+      # quien lo consuma y el bundle no necesita quedar publicado en ningun
+      # lado. El job que publica no lo usa: construye su propio bundle.
+      - name: Upload the signed bundle for the manual validation
+        if: steps.scope.outputs.build == 'true' && github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: play-aab-${{ github.run_id }}
+          path: front/android/app/build/outputs/bundle/release/app-release.aab
+          retention-days: 1
+          if-no-files-found: error
+
+  # Validacion manual del camino de upload contra la API de Play: sin tag y
+  # sin crear un release. Corre solo por dispatch manual.
+  android_play_validate:
+    name: android_play_validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: [android_play_bundle]
+    environment: production
+    if: github.event_name == 'workflow_dispatch' && inputs.play_validate == true
+    steps:
+      # El camino de upload (credencial -> edits -> bundles.upload -> commit
+      # de la edit) solo se ejercitaba con la tag de release cortada: si
+      # estaba roto, se descubria con el release a medias y la aprobacion
+      # de production ya dada. Este job lo permite antes, con la credencial
+      # real, sin tag y sin crear un release.
+      #
+      # `fastlane supply --validate_only` sube el bundle para que Play lo
+      # valide y NO crea un release en ningun track: no hay `--track`, ni
+      # `--release_status`, ni commit de la edit. Lo que prueba es
+      # exactamente lo que fallaba antes de la tag: que la credencial tiene
+      # permiso sobre la app, que Play acepta el AAB firmado con la upload
+      # key (la firma es la que Play compara) y que el versionCode esta
+      # disponible.
+      #
+      # Ojo: Play consume el versionCode del bundle como draft. Validar el
+      # 0.82.1/8201 reserva el 8201 para esa build; el release siguiente
+      # puede seguir usando ese versionCode (Play reemplaza el draft), pero
+      # el numero queda tomado.
+      #
+      # Este job es el UNICO que junta la credencial de Play con el camino
+      # de upload. `android_play_bundle` no la mapea: el bundle se valida en
+      # un pull request sin credencial y sin tocar la API.
+      #
+      # `environment: production` es la frontera, no una formalidad: la
+      # credencial de Play es un secret del environment 'production', no del
+      # repositorio, asi que este job solo la ve despues de que un humano
+      # apruebe el deployment y de que la branch policy del environment
+      # acepte la ref. Un dispatch desde una ref arbitraria no alcanza la
+      # credencial, ni aunque su propio workflow la pida.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Download the signed bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: play-aab-${{ github.run_id }}
+          path: play-aab
+
+      # El step que trae Ruby y el step que instala el gem van separados: un
+      # step de GitHub Action no puede tener 'uses' y 'run' a la vez, y el
+      # workflow entero es invalido si uno lo intenta.
+      - name: Install Fastlane
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.3'
+
+      - name: Install the fastlane gem
+        run: |
+          set -euo pipefail
+          gem install fastlane -v 2.243.0 --no-document
+          fastlane --version
+
+      # La credencial se valida con el mismo preflight del job que publica,
+      # para que un fallo diga si es la credencial o el bundle, y no un error
+      # generico de supply.
+      - name: Verify the upload credential
+        env:
+          SUPPLY_JSON_KEY_DATA: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          PLAY_EXPECTED_CLIENT_EMAIL: ${{ vars.PLAY_EXPECTED_CLIENT_EMAIL }}
+          PLAY_PACKAGE_NAME: ${{ vars.PLAY_PACKAGE_NAME || 'com.dowardev.onespend' }}
+        run: |
+          set -euo pipefail
+          if [ -z "${SUPPLY_JSON_KEY_DATA:-}" ]; then
+            echo "::error::SUPPLY_JSON_KEY_DATA is empty: the validation would fall back to ambient Google credentials" >&2
+            exit 1
+          fi
+          PLAY_PREFLIGHT_SCOPE=credentials \
+            PLAY_VERIFY_WITH_PLAY=required \
+            PLAY_SERVICE_ACCOUNT_JSON="$SUPPLY_JSON_KEY_DATA" \
+            PLAY_EXPECTED_CLIENT_EMAIL="$PLAY_EXPECTED_CLIENT_EMAIL" \
+            PLAY_PACKAGE_NAME="$PLAY_PACKAGE_NAME" \
+            bash .github/scripts/play-publish-preflight.sh
+
+      - name: Validate the bundle against Play without publishing
+        env:
+          SUPPLY_JSON_KEY_DATA: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          PLAY_PACKAGE_NAME: ${{ vars.PLAY_PACKAGE_NAME || 'com.dowardev.onespend' }}
+        run: |
+          set -euo pipefail
+          if [ -z "${SUPPLY_JSON_KEY_DATA:-}" ]; then
+            echo "::error::SUPPLY_JSON_KEY_DATA is empty: the validation would fall back to ambient Google credentials" >&2
+            exit 1
+          fi
+          # Ninguna credencial ambiental puede responder por la validacion:
+          # la cuenta que valida es la explicita (SUPPLY_JSON_KEY_DATA), que
+          # en Supply tiene precedencia sobre Application Default
+          # Credentials. Aislar HOME y vaciar la variable deja constancia de
+          # que este paso no tiene una segunda identidad disponible.
+          unset GOOGLE_APPLICATION_CREDENTIALS
+          export HOME="$RUNNER_TEMP/play-home"
+          mkdir -p "$HOME"
+          export CLOUDSDK_CONFIG="$HOME/gcloud"
+          version_name=$(node -p "require('./front/package.json').version")
+          test -n "$version_name"
+          if ! command -v fastlane > /dev/null 2>&1; then
+            echo "::error::fastlane is not on the PATH: the Fastlane step did not install it" >&2
+            exit 1
+          fi
+          fastlane supply \
+            --aab play-aab/app-release.aab \
+            --package_name "$PLAY_PACKAGE_NAME" \
+            --version_name "$version_name" \
+            --validate_only \
+            --timeout 600
 
   backend_deploy:
     name: backend_deploy
@@ -1104,7 +1259,7 @@ jobs:
   rollback_backend:
     name: rollback_backend
     runs-on: ubuntu-latest
-    if: github.event_name == 'workflow_dispatch' && (inputs.rollback_target == 'backend' || inputs.rollback_target == 'both')
+    if: github.event_name == 'workflow_dispatch' && inputs.play_validate != true && (inputs.rollback_target == 'backend' || inputs.rollback_target == 'both')
     environment: production
     steps:
       - uses: actions/checkout@v4
@@ -1183,7 +1338,7 @@ jobs:
   rollback_frontend:
     name: rollback_frontend
     runs-on: ubuntu-latest
-    if: github.event_name == 'workflow_dispatch' && (inputs.rollback_target == 'frontend' || inputs.rollback_target == 'both')
+    if: github.event_name == 'workflow_dispatch' && inputs.play_validate != true && (inputs.rollback_target == 'frontend' || inputs.rollback_target == 'both')
     environment: production
     steps:
       - uses: actions/checkout@v4
