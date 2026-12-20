@@ -68,15 +68,22 @@
 #                               una tag y sin una credencial de Play en el
 #                               repositorio. En este scope la verificacion
 #                               contra la API de Play va apagada.
-#   PLAY_AMBIENT_CREDENTIALS    warn (default) | strict | off
-#                               'warn' reporta las credenciales ambientales de
-#                               Google que encuentra y sigue: el upload
-#                               siempre recibe una credencial explicita
+#   PLAY_AMBIENT_CREDENTIALS    strict (default) | warn | off
+#                               'strict' falla si hay alguna credencial
+#                               ambiental de Google: es el comportamiento por
+#                               defecto, porque una credencial ambiental
+#                               detectada y no bloqueada es una credencial que
+#                               puede tomar el upload.
+#                               'warn' reporta las que encuentra y sigue: el
+#                               upload siempre recibe una credencial explicita
 #                               (SUPPLY_JSON_KEY_DATA), que tiene precedencia
 #                               sobre Application Default Credentials.
-#                               'strict' falla si hay alguna (comportamiento
-#                               anterior, para quien quiera bloquearlas).
 #                               'off' no las revisa.
+#   PLAY_FORBID_AMBIENT_CREDENTIALS    1 | 0
+#                               Opcion heredada: '1' equivale a 'strict' y
+#                               '0' a 'warn'. Solo se aplica si
+#                               PLAY_AMBIENT_CREDENTIALS no fue pedida de
+#                               forma explicita.
 
 set -uo pipefail
 
@@ -98,7 +105,20 @@ PLAY_EXPECTED_CLIENT_EMAIL="${PLAY_EXPECTED_CLIENT_EMAIL:-}"
 PLAY_KEYTOOL="${PLAY_KEYTOOL:-keytool}"
 PLAY_OPENSSL="${PLAY_OPENSSL:-openssl}"
 PLAY_PREFLIGHT_SCOPE="${PLAY_PREFLIGHT_SCOPE:-full}"
-PLAY_AMBIENT_CREDENTIALS="${PLAY_AMBIENT_CREDENTIALS:-warn}"
+PLAY_AMBIENT_CREDENTIALS="${PLAY_AMBIENT_CREDENTIALS:-}"
+# La opcion heredada sigue siendo aceptada: quien la usaba para bloquear las
+# credenciales ambientales no puede perder ese bloqueo por un cambio de
+# nombre. Solo manda si la politica nueva no fue pedida de forma explicita.
+if [ -z "$PLAY_AMBIENT_CREDENTIALS" ] && [ -n "${PLAY_FORBID_AMBIENT_CREDENTIALS:-}" ]; then
+  case "$PLAY_FORBID_AMBIENT_CREDENTIALS" in
+    1) PLAY_AMBIENT_CREDENTIALS="strict" ;;
+    0) PLAY_AMBIENT_CREDENTIALS="warn" ;;
+    *) PLAY_AMBIENT_CREDENTIALS="invalid-legacy-policy" ;;
+  esac
+fi
+# Sin una politica explicita el preflight falla cerrado, igual que antes del
+# cambio de nombre.
+PLAY_AMBIENT_CREDENTIALS="${PLAY_AMBIENT_CREDENTIALS:-strict}"
 PLAY_VERIFY_WITH_PLAY="${PLAY_VERIFY_WITH_PLAY:-required}"
 PLAY_PACKAGE_NAME="${PLAY_PACKAGE_NAME:-com.dowardev.onespend}"
 PLAY_TOKEN_URL="${PLAY_TOKEN_URL:-https://oauth2.googleapis.com/token}"
@@ -131,6 +151,7 @@ esac
 # estado que nadie pidio.
 case "$PLAY_AMBIENT_CREDENTIALS" in
   warn | strict | off) ;;
+  invalid-legacy-policy) fail "PLAY_FORBID_AMBIENT_CREDENTIALS must be '1' or '0', got '${PLAY_FORBID_AMBIENT_CREDENTIALS:-}'" ;;
   *) fail "PLAY_AMBIENT_CREDENTIALS must be 'warn', 'strict' or 'off', got '$PLAY_AMBIENT_CREDENTIALS'" ;;
 esac
 

@@ -739,6 +739,10 @@ jobs:
           PLAY_PACKAGE_NAME: ${{ vars.PLAY_PACKAGE_NAME || 'com.dowardev.onespend' }}
           PLAY_VERIFY_WITH_PLAY: off
           PLAY_PREFLIGHT_SCOPE: bundle
+          # Este job no usa ninguna credencial de Play: solo valida el
+          # artefacto firmado. Las credenciales ambientales se ignoran de
+          # forma explicita, porque la politica por defecto es bloquearlas.
+          PLAY_AMBIENT_CREDENTIALS: off
         run: bash .github/scripts/play-publish-preflight.sh
 
       # El bundle firmado se pasa al job de validacion por artifact. El

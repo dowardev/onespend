@@ -582,9 +582,16 @@ fi
 
 # ------------------------------------------------- ambient credentials
 # Supply usa la credencial explicita (SUPPLY_JSON_KEY_DATA) y esa tiene
-# precedencia sobre Application Default Credentials: la presencia de
-# credenciales ambientales se reporta, pero no bloquea el upload.
-run_case "ambient-credentials-env" 0 "ambient Google credentials are present" \
+# precedencia sobre Application Default Credentials. Sin una politica
+# explicita el preflight falla cerrado: la credencial ambiental se reporta
+# como un error, no como una advertencia.
+run_case "ambient-credentials-env" 1 "would take over the upload" \
+  GOOGLE_APPLICATION_CREDENTIALS="$work_dir/ambient.json"
+
+# El modo warn sigue disponible para quien lo pida de forma explicita: ahi
+# la credencial ambiental se reporta pero no bloquea el upload.
+run_case "ambient-credentials-warn" 0 "ambient Google credentials are present" \
+  PLAY_AMBIENT_CREDENTIALS="warn" \
   GOOGLE_APPLICATION_CREDENTIALS="$work_dir/ambient.json"
 
 # The keytool of the environment can be a version manager shim, and a shim
@@ -602,13 +609,26 @@ done
 
 mkdir -p "$work_dir/fake-home/.config/gcloud"
 echo '{}' > "$work_dir/fake-home/.config/gcloud/application_default_credentials.json"
-run_case "ambient-credentials-file" 0 "ambient Google credentials are present" \
+run_case "ambient-credentials-default-strict" 1 "would take over the upload" \
   HOME="$work_dir/fake-home" PLAY_KEYTOOL="$keytool_bin"
 
 # En modo estricto si bloquean: es una decision, no un error.
 run_case "ambient-credentials-strict" 1 "would take over the upload" \
   PLAY_AMBIENT_CREDENTIALS="strict" \
   GOOGLE_APPLICATION_CREDENTIALS="$work_dir/ambient.json"
+
+# La opcion heredada sigue mandando cuando la nueva no fue pedida de forma
+# explicita: un '1' bloquea y un '0' deja pasar con una advertencia.
+run_case "ambient-credentials-legacy-forbid" 1 "would take over the upload" \
+  PLAY_FORBID_AMBIENT_CREDENTIALS="1" \
+  GOOGLE_APPLICATION_CREDENTIALS="$work_dir/ambient.json"
+
+run_case "ambient-credentials-legacy-allow" 0 "ambient Google credentials are present" \
+  PLAY_FORBID_AMBIENT_CREDENTIALS="0" \
+  GOOGLE_APPLICATION_CREDENTIALS="$work_dir/ambient.json"
+
+run_case "ambient-credentials-legacy-invalid" 1 "PLAY_FORBID_AMBIENT_CREDENTIALS must be" \
+  PLAY_FORBID_AMBIENT_CREDENTIALS="true"
 
 # Apagadas no se revisan.
 run_case "ambient-credentials-off" 0 "play-publish-preflight: OK" \
