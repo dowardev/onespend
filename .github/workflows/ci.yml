@@ -1510,7 +1510,16 @@ jobs:
               echo "::error::the release $tag already exists and belongs to $existing_target, not to $GITHUB_SHA: the published asset would be replaced by a build of another commit" >&2
               exit 1
             fi
-            gh release upload "$tag" "$staged" --clobber
+            # The published asset is never replaced: the upload of a
+            # replacement removes the existing asset first, and a failed
+            # upload would leave the release without the binary that the
+            # F-Droid recipe downloads.
+            published_assets="$(gh release view "$tag" --json assets --jq '.assets[].name')"
+            if printf '%s\n' "$published_assets" | grep -Fxq "$asset"; then
+              echo "the asset $asset is already published: the existing binary is kept"
+            else
+              gh release upload "$tag" "$staged"
+            fi
             gh release edit "$tag" --notes-file "$notes_file"
           else
             gh release create "$tag" "$staged" --verify-tag --target "$GITHUB_SHA" --title "$tag" --notes-file "$notes_file"

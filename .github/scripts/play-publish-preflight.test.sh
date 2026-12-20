@@ -1193,6 +1193,18 @@ else
       release_mapping_case "wiring-release-checks-the-target" "targetCommitish"
       release_mapping_case "wiring-release-pins-the-target" '--target "$GITHUB_SHA"'
 
+      # The published asset is never replaced: the upload of a replacement
+      # removes the existing asset first, and a failed upload would leave
+      # the release without the binary that F-Droid downloads.
+      if grep -qF -- 'gh release upload "$tag" "$staged" --clobber' <<<"$release_block"; then
+        echo "FAIL wiring-release-keeps-the-published-asset: the android_release job replaces the published asset"
+        failed=$((failed + 1))
+      else
+        echo "ok   wiring-release-keeps-the-published-asset"
+        passed=$((passed + 1))
+      fi
+      release_mapping_case "wiring-release-checks-the-published-assets" "--json assets"
+
       # The CI key signs a build that is never published: the release that
       # F-Droid downloads has to carry the upload key.
       if grep -q "CI_KEYSTORE_BASE64" <<<"$release_block"; then
