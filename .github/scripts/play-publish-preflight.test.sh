@@ -790,12 +790,52 @@ if command -v openssl > /dev/null 2>&1 && start_fake_play ok; then
     PLAY_PLAY_API_URL="$fake_base/androidpublisher/v3/applications" \
     PLAY_MIN_VERSION_CODE="8000"
 
-  # The live state of Play wins over the manual variable: if Play already has
-  # 8300, a package with 8300 cannot be published again even when the
-  # variable says 8000.
+  # Play does not reuse a versionCode it already received: when the release
+  # of this tag is already published, the upload is skipped instead of
+  # failing the deployment of the rest of the monorepo.
   stop_fake_play
   start_fake_play published-8300
-  run_case "play-state-raises-the-floor" 1 "is not greater than the last published versionCode 8300" \
+  run_case "play-state-already-published-is-skipped" 0 "already published in Google Play" \
+    PLAY_VERIFY_WITH_PLAY="required" \
+    PLAY_TOKEN_URL="$fake_base/token" \
+    PLAY_PLAY_API_URL="$fake_base/androidpublisher/v3/applications" \
+    PLAY_MIN_VERSION_CODE="8000"
+
+  # The workflow reads this marker to skip the upload: without it the job
+  # would try to upload a versionCode that Play already has.
+  marker_package="$work_dir/package-skip-marker.json"
+  make_package_json "$marker_package" "0.83.0" "8300"
+  marker_output=$(env \
+    PLAY_TAG="v0.83.0" \
+    PLAY_PACKAGE_JSON="$marker_package" \
+    PLAY_PACKAGE_NAME="com.dowardev.onespend" \
+    PLAY_MIN_VERSION_CODE="8000" \
+    PLAY_AAB_PATH="$signed_aab" \
+    PLAY_EXPECTED_CERT_SHA1="$fixture_sha1" \
+    PLAY_EXPECTED_CERT_SHA256="$fixture_sha256" \
+    PLAY_SERVICE_ACCOUNT_JSON="$service_account" \
+    PLAY_EXPECTED_CLIENT_EMAIL="$service_account_email" \
+    PLAY_VERIFY_WITH_PLAY="required" \
+    PLAY_TOKEN_URL="$fake_base/token" \
+    PLAY_PLAY_API_URL="$fake_base/androidpublisher/v3/applications" \
+    bash "$script" 2>&1) && marker_code=0 || marker_code=$?
+  if [ "$marker_code" -ne 0 ]; then
+    echo "FAIL play-state-skip-marker: the preflight failed instead of skipping"
+    echo "     output: $marker_output"
+    failed=$((failed + 1))
+  elif ! grep -qF "PLAY_UPLOAD_STATUS=already_published" <<<"$marker_output"; then
+    echo "FAIL play-state-skip-marker: the preflight did not report the skip marker"
+    echo "     output: $marker_output"
+    failed=$((failed + 1))
+  else
+    echo "ok   play-state-skip-marker"
+    passed=$((passed + 1))
+  fi
+
+  # A build that is older than what Play already published is skipped too:
+  # its versionCode was published before, and Play does not reuse one.
+  run_case "play-state-older-build-is-skipped" 0 "already published in Google Play" \
+    PLAY_PACKAGE_JSON="$work_dir/package-old-code.json" \
     PLAY_VERIFY_WITH_PLAY="required" \
     PLAY_TOKEN_URL="$fake_base/token" \
     PLAY_PLAY_API_URL="$fake_base/androidpublisher/v3/applications" \
@@ -1032,6 +1072,12 @@ else
   mapping_case "wiring-identity" "PLAY_EXPECTED_CLIENT_EMAIL: \${{ vars.PLAY_EXPECTED_CLIENT_EMAIL }}"
   mapping_case "wiring-min-version" "PLAY_MIN_VERSION_CODE:"
 
+  # The upload is skipped when the preflight reports that the release of
+  # this tag is already published in Google Play: the marker of the
+  # preflight is what conditions the upload step.
+  mapping_case "wiring-skip-marker" "PLAY_UPLOAD_STATUS"
+  mapping_case "wiring-skip-upload" "steps.publish_preflight.outputs.play_upload_status != 'already_published'"
+
   # The job that builds and validates the bundle on every pull request uses
   # the 'bundle' scope and turns the API verification off: the credential is
   # not tested there, it is tested in the 'credentials' scope.
@@ -1057,6 +1103,13 @@ else
     bundle_mapping_case "wiring-bundle-builds" "bundleRelease"
     bundle_mapping_case "wiring-bundle-signs" "CI_KEYSTORE_BASE64"
     bundle_mapping_case "wiring-bundle-cert-ci" "PLAY_EXPECTED_CERT_SHA1: \${{ vars.PLAY_CI_KEY_SHA1 }}"
+
+    # The GitHub release with the signed APK is the source of the binary
+    # that F-Droid downloads, so it signs with the upload key of the
+    # 'production' environment and it does not ask for that approval in
+    # vain: the job that publishes the release is the one that is gated.
+    # The wiring cases of the android_release job are added by the commit
+    # that introduces that job.
 
     # The Play upload key must NOT be available in this job: the job runs on
     # every pull request and there the code is the one of the pull request,

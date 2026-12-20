@@ -1188,7 +1188,14 @@ jobs:
       # Gate before the Play API: exact tag, coherent version, versionCode
       # greater than the published one, bundle signed with the expected key
       # and credentials present.
+      #
+      # The preflight also reports what Play already has: Play does not
+      # reuse a versionCode it already received, so when the release of this
+      # tag is already published the upload has to be skipped instead of
+      # failing the deployment of the rest of the monorepo. The marker below
+      # is what the following steps read.
       - name: Preflight the Play upload
+        id: publish_preflight
         env:
           PLAY_TAG: ${{ github.ref_name }}
           PLAY_AAB_PATH: front/android/app/build/outputs/bundle/release/app-release.aab
@@ -1199,7 +1206,12 @@ jobs:
           PLAY_MIN_VERSION_CODE: ${{ vars.PLAY_MIN_VERSION_CODE }}
           PLAY_PACKAGE_NAME: ${{ vars.PLAY_PACKAGE_NAME || 'com.dowardev.onespend' }}
           PLAY_VERIFY_WITH_PLAY: required
-        run: bash .github/scripts/play-publish-preflight.sh
+        run: |
+          set -euo pipefail
+          preflight_log="$(mktemp)"
+          bash .github/scripts/play-publish-preflight.sh | tee "$preflight_log"
+          status="$(sed -n 's/^PLAY_UPLOAD_STATUS=//p' "$preflight_log" | tail -n 1)"
+          echo "play_upload_status=${status:-pending}" >> "$GITHUB_OUTPUT"
 
       # `fastlane supply` uploads the bundle to the requested track. The
       # credentials arrive through an environment variable, not as an
@@ -1243,6 +1255,7 @@ jobs:
 
       - name: Prepare the release notes for Play
         id: play_notes
+        if: steps.publish_preflight.outputs.play_upload_status != 'already_published'
         run: |
           set -euo pipefail
           version_code=$(node -p "require('./front/package.json').versionCode")
@@ -1252,6 +1265,7 @@ jobs:
           echo "notes_root=$notes_root" >> "$GITHUB_OUTPUT"
 
       - name: Upload the bundle to the open testing track
+        if: steps.publish_preflight.outputs.play_upload_status != 'already_published'
         env:
           SUPPLY_JSON_KEY_DATA: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
           PLAY_PACKAGE_NAME: ${{ vars.PLAY_PACKAGE_NAME || 'com.dowardev.onespend' }}
@@ -1293,6 +1307,15 @@ jobs:
             --skip_upload_images \
             --skip_upload_screenshots \
             --timeout 600
+
+      # The release of this tag is already published in Google Play: the
+      # upload was skipped and the deployment of the rest of the monorepo
+      # goes on. The job ends in success, and the log says why there was no
+      # upload.
+      - name: Report the skipped upload
+        if: steps.publish_preflight.outputs.play_upload_status == 'already_published'
+        run: |
+          echo "The release of this tag is already published in Google Play: the upload was skipped."
 
   # ============================================================
   # STAGE: rollback (manual in GitLab -> workflow_dispatch)

@@ -561,6 +561,19 @@ if [ -n "$live_published_code" ]; then
   fi
 fi
 
+# A versionCode that Google Play already published cannot be uploaded again.
+# That is not a defect of the tag: it is the state of the release. The same
+# tag can be re-run (the tag was moved to a commit that is already released)
+# and the upload has to be skipped instead of failing the whole deployment.
+#
+# The marker below is the only thing the workflow reads to skip the upload:
+# the preflight itself never mutates anything.
+if [ -n "$live_published_code" ] && [ "$((10#$live_published_code))" -ge "$((10#$version_code))" ]; then
+  echo "$script_name: the release is already published in Google Play: versionCode $version_code is not greater than the published versionCode $live_published_code"
+  echo "PLAY_UPLOAD_STATUS=already_published"
+  exit 0
+fi
+
 if [ "$((10#$version_code))" -le "$((10#$effective_floor))" ]; then
   fail "versionCode $version_code is not greater than the last published versionCode $effective_floor ($floor_source)"
 fi
