@@ -1,22 +1,23 @@
 # ============================================================
 # oneSpend — GitHub Actions
-# Traducido desde el .gitlab-ci.yml original
+# Translated from the original .gitlab-ci.yml
 #
-# DESVIACIÓN DOCUMENTADA (guía, sección 0.1): los jobs de deploy consumen los
-# artifacts de los jobs `build` del mismo pipeline. En GitHub los artifacts no
-# cruzan entre workflows, así que todos los jobs viven en un único workflow.
+# DOCUMENTED DEVIATION (guide, section 0.1): the deploy jobs consume the
+# artifacts of the `build` jobs of the same pipeline. In GitHub the artifacts
+# do not cross between workflows, so every job lives in a single workflow.
 #
-# Mapeo de jobs (nombres idénticos a propósito: son los required checks):
+# Job mapping (identical names on purpose: they are the required checks):
 #   backend_lint, backend_test, frontend_lint, frontend_test, frontend_e2e
 #   backend_build, frontend_build
 #   backend_deploy, frontend_deploy, rollback_backend, rollback_frontend
 #
-# REGLA DE GATING (igual que en GitLab):
+# GATING RULE (the same as in GitLab):
 #   - backend_lint, backend_test, frontend_lint, frontend_test, backend_build,
-#     frontend_build, backend_deploy, frontend_deploy → SOLO tags
-#   - frontend_e2e → merge requests Y tags, y ES gate: bloquea el merge
-#     (dejó de ser allow_failure cuando la app pasó a arrancar sin
-#     configuración de SSO; antes el job fallaba siempre y no marcaba nada)
+#     frontend_build, backend_deploy, frontend_deploy → TAGS ONLY
+#   - frontend_e2e → merge requests AND tags, and it IS a gate: it blocks the
+#     merge (it stopped being allow_failure when the app started running
+#     without SSO configuration; before that the job always failed and
+#     marked nothing)
 #   - rollback_* → manual (workflow_dispatch)
 # ============================================================
 
@@ -70,13 +71,13 @@ jobs:
   # STAGE: lint
   # ============================================================
 
-  # Gate de tag semver: las expresiones de GitHub Actions no tienen regex
-  # (no existe `matches()`), asi que el filtro exacto de las tag rules de
-  # GitLab (^vX.Y.Z con prerelease opcional) se evalua aqui en bash.
-  # Salida `release`: 'true' solo para tags semver validas.
-  # Salida `stable_release`: 'true' solo para tags exactas vX.Y.Z, sin
-  # prerelease. Google Play recibe un release por version, asi que las
-  # prereleases no se publican ahi (se publican a F-Droid).
+  # Semver tag gate: the GitHub Actions expressions have no regex
+  # (there is no `matches()`), so the exact filter of the GitLab tag rules
+  # (^vX.Y.Z with optional prerelease) is evaluated here in bash.
+  # Output `release`: 'true' only for valid semver tags.
+  # Output `stable_release`: 'true' only for exact vX.Y.Z tags, without
+  # prerelease. Google Play receives one release per version, so the
+  # prereleases are not published there (they are published to F-Droid).
   release_gate:
     name: release_gate
     runs-on: ubuntu-latest
@@ -85,8 +86,9 @@ jobs:
       stable_release: ${{ steps.check.outputs.stable_release }}
       on_main: ${{ steps.on_main.outputs.on_main }}
     steps:
-      # El gate lee la gramatica compartida de la release, que vive en el
-      # repositorio: sin checkout el gate no tendria con que evaluar el tag.
+      # The gate reads the shared grammar of the release, which lives in the
+      # repository: without a checkout the gate would have nothing to
+      # evaluate the tag with.
       - uses: actions/checkout@v4
         with:
           fetch-depth: 1
@@ -95,10 +97,10 @@ jobs:
         env:
           TAG: ${{ github.ref_name }}
         run: |
-          # La gramatica de las tags vive en un solo archivo, compartido con
-          # el preflight de Play: si cada uno lleva su copia, el gate puede
-          # seleccionar una release que el preflight despues rechaza, y el
-          # fallo aparece en el upload y no en el gate.
+          # The grammar of the tags lives in a single file, shared with the
+          # Play preflight: if each one carries its own copy, the gate can
+          # select a release that the preflight then rejects, and the
+          # failure shows up in the upload and not in the gate.
           if bash .github/scripts/release-tag.sh release "$TAG"; then
             echo "release=true" >> "$GITHUB_OUTPUT"
           else
@@ -110,15 +112,15 @@ jobs:
             echo "stable_release=false" >> "$GITHUB_OUTPUT"
           fi
 
-      # Una tag puede apuntar a un commit que todavia no esta integrado en
-      # la rama por defecto. Los despliegues a produccion (backend y web)
-      # solo pueden correr para una release integrada: una tag desde una
-      # rama sirve para probar la publicacion en Google Play sin mover el
-      # servidor ni la web.
+      # A tag can point to a commit that is not integrated yet in the
+      # default branch. The production deploys (backend and web) can only
+      # run for an integrated release: a tag from a branch serves to test
+      # the publication on Google Play without moving the server nor the
+      # web.
       #
-      # La ascendencia la responde la API de GitHub y no el historial local:
-      # el gate hace un checkout poco profundo, asi que con el historial que
-      # hay en el runner la comparacion no se puede probar.
+      # The ancestry is answered by the GitHub API and not by the local
+      # history: the gate does a shallow checkout, so with the history
+      # available in the runner the comparison cannot be tested.
       - id: on_main
         if: startsWith(github.ref, 'refs/tags/v')
         env:
@@ -145,16 +147,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # El backend resuelve dowardev/sso-server desde un composer path repository
-      # que apunta al checkout hermano (../../sso/packages/sso-server).
-      # En GitLab se clonaba con CI_JOB_TOKEN; en GitHub GITHUB_TOKEN no cruza
-      # repositorios, pero dowardev/sso es publico, asi que el clone por HTTPS
-      # no necesita ningun PAT.
-      # El checkout queda en <workspace>/../sso, que es la ruta que espera el
-      # path repository (back/ -> ../../sso -> <parent>/sso).
-      # El repositorio sso es publico, asi que se clona por HTTPS sin token:
-      # GITHUB_TOKEN no permite checkout cross-repo, pero al ser publico no
-      # hace falta un PAT. Equivale al clone con CI_JOB_TOKEN de GitLab.
+      # The backend resolves dowardev/sso-server from a composer path
+      # repository that points at the sibling checkout
+      # (../../sso/packages/sso-server).
+      # In GitLab it was cloned with CI_JOB_TOKEN; in GitHub GITHUB_TOKEN does
+      # not cross repositories, but dowardev/sso is public, so the HTTPS
+      # clone does not need any PAT.
+      # The checkout stays at <workspace>/../sso, which is the path the path
+      # repository expects (back/ -> ../../sso -> <parent>/sso).
+      # The sso repository is public, so it is cloned over HTTPS without a
+      # token: GITHUB_TOKEN does not allow cross-repo checkout, but because
+      # it is public no PAT is needed. It is equivalent to the GitLab clone
+      # with CI_JOB_TOKEN.
       - name: Checkout sibling sso repository
         run: |
           rm -rf ../sso
@@ -241,9 +245,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # El repositorio sso es publico, asi que se clona por HTTPS sin token:
-      # GITHUB_TOKEN no permite checkout cross-repo, pero al ser publico no
-      # hace falta un PAT. Equivale al clone con CI_JOB_TOKEN de GitLab.
+      # The sso repository is public, so it is cloned over HTTPS without a
+      # token: GITHUB_TOKEN does not allow cross-repo checkout, but because
+      # it is public no PAT is needed. It is equivalent to the GitLab clone
+      # with CI_JOB_TOKEN.
       - name: Checkout sibling sso repository
         run: |
           rm -rf ../sso
@@ -302,10 +307,10 @@ jobs:
         working-directory: front
         run: pnpm run test:unit
 
-  # Suite Playwright: corre un browser real contra un dev server de vite.
-  # La imagen de GitLab trae los browsers de su propia version de Playwright,
-  # asi que se instala la revision que espera el @playwright/test pinneado.
-  # allow_failure: true en GitLab -> continue-on-error (no es gate).
+  # Playwright suite: it runs a real browser against a vite dev server.
+  # The GitLab image brings the browsers of its own Playwright version, so
+  # the revision expected by the pinned @playwright/test is installed.
+  # allow_failure: true in GitLab -> continue-on-error (it is not a gate).
   frontend_e2e:
     name: frontend_e2e
     runs-on: ubuntu-latest
@@ -352,9 +357,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # El repositorio sso es publico, asi que se clona por HTTPS sin token:
-      # GITHUB_TOKEN no permite checkout cross-repo, pero al ser publico no
-      # hace falta un PAT. Equivale al clone con CI_JOB_TOKEN de GitLab.
+      # The sso repository is public, so it is cloned over HTTPS without a
+      # token: GITHUB_TOKEN does not allow cross-repo checkout, but because
+      # it is public no PAT is needed. It is equivalent to the GitLab clone
+      # with CI_JOB_TOKEN.
       - name: Checkout sibling sso repository
         run: |
           rm -rf ../sso
@@ -438,14 +444,14 @@ jobs:
           retention-days: 1
 
   # ============================================================
-  # STAGE: deploy (solo tags)
+  # STAGE: deploy (tags only)
   # ============================================================
 
   # ============================================================
-  # Preflight SSH: verifica que la llave de CI este autorizada
-  # en el servidor. Corre en paralelo con los builds, asi una
-  # llave caida se detecta en segundos en vez de al final del
-  # deploy, y el error dice exactamente que hacer.
+  # SSH preflight: it verifies that the CI key is authorized on the
+  # server. It runs in parallel with the builds, so a broken key is
+  # detected in seconds instead of at the end of the deploy, and the error
+  # says exactly what to do.
   # ============================================================
   ssh_preflight:
     name: ssh_preflight
@@ -465,9 +471,10 @@ jobs:
           SSH_USER: ${{ vars.SSH_USER }}
         run: bash .github/scripts/ssh-preflight.sh
 
-  # El codigo de los workflows tiene su propio test: el preflight SSH corre
-  # contra un ssh stub que reproduce cada falla posible del servidor, asi que
-  # un cambio en el diagnostico o en los reintentos no llega al release.
+  # The code of the workflows has its own test: the SSH preflight runs
+  # against an ssh stub that reproduces every possible failure of the
+  # server, so a change in the diagnostics or in the retries does not reach
+  # the release.
   workflow_scripts:
     name: workflow_scripts
     runs-on: ubuntu-latest
@@ -475,8 +482,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # El test del preflight de Play genera un keystore y firma un jar con
-      # keytool/jar/jarsigner, asi que necesita un JDK.
+      # The Play preflight test generates a keystore and signs a jar with
+      # keytool/jar/jarsigner, so it needs a JDK.
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -489,30 +496,30 @@ jobs:
         run: bash .github/scripts/play-publish-preflight.test.sh
 
   # ============================================================
-  # STAGE: play (estado y credencial, sin publicar)
+  # STAGE: play (state and credential, no publishing)
   # ============================================================
 
-  # La credencial de Google Play y el estado real de la app se verifican por
-  # dispatch manual, con la misma aprobacion que la publicacion.
+  # The Google Play credential and the real state of the app are verified by
+  # manual dispatch, with the same approval as the publication.
   #
-  # Motivo: el chequeo de credencial vivia unicamente dentro del job que sube
-  # a Play, y ese job solo corre bajo una tag. Un problema de credencial, de
-  # identidad o de piso de versionCode aparecia entonces por primera vez en la
-  # corrida que publica: tarde, con el build nativo ya gastado, y sin margen
-  # para corregir antes de tocar la API de Play.
+  # Reason: the credential check lived only inside the job that uploads to
+  # Play, and that job only runs under a tag. A credential, identity or
+  # versionCode floor problem appeared then for the first time in the run
+  # that publishes: late, with the native build already spent, and with no
+  # room to fix it before touching the Play API.
   #
-  # Este job NO publica. No llega a la API de escritura de Play, no compila el
-  # bundle y no consume ningun secret de firma: solo verifica la credencial y
-  # lee el estado que Play tiene ahora (versionCode vivo, versionCode
-  # reservado, tracks), y lo imprime.
+  # This job does NOT publish. It does not reach the Play write API, it does
+  # not compile the bundle and it does not consume any signing secret: it
+  # only verifies the credential and reads the state Play has right now
+  # (live versionCode, reserved versionCode, tracks), and prints it.
   #
-  # Corre solo por dispatch manual y con `environment: production`. La
-  # credencial de Play es un secret del environment 'production', no del
-  # repositorio: un job que no declara ese environment no la ve, y la
-  # aprobacion humana con su branch policy son la frontera server-side. Por
-  # eso este chequeo no puede correr en cada PR: para eso habria que
-  # devolver la credencial a un secret del repositorio, que queda disponible
-  # para el workflow completo de cualquier ref.
+  # It runs only by manual dispatch and with `environment: production`. The
+  # Play credential is a secret of the 'production' environment, not of the
+  # repository: a job that does not declare that environment does not see it,
+  # and the human approval with its branch policy is the server-side
+  # boundary. That is why this check cannot run on every PR: for that the
+  # credential would have to go back to a repository secret, which stays
+  # available to the whole workflow of any ref.
   android_play_state:
     name: android_play_state
     runs-on: ubuntu-latest
@@ -522,8 +529,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # El scope 'credentials' no toca el tag, la version ni el bundle: solo
-      # la credencial que va a publicar y el estado real de Play.
+      # The 'credentials' scope does not touch the tag, the version nor the
+      # bundle: only the credential that is going to publish and the real
+      # state of Play.
       - name: Check the Play credential and the published state
         env:
           PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
@@ -534,38 +542,38 @@ jobs:
         run: bash .github/scripts/play-publish-preflight.sh
 
   # ============================================================
-  # STAGE: play (artefacto firmado, sin publicar)
+  # STAGE: play (signed artifact, no publishing)
   # ============================================================
 
-  # El bundle que Google Play recibiria se construye y se firma en cada pull
-  # request que toca la ruta de release de Android.
+  # The bundle that Google Play would receive is built and signed on every
+  # pull request that touches the Android release path.
   #
-  # El job que publica no puede hacerlo: solo corre bajo una tag de release,
-  # y una tag no se corta hasta que el release esta revisado. O sea que el
-  # camino completo (build nativo, cap sync, firma con la key de CI,
-  # preflight del artefacto) no se ejercitaba NUNCA hasta la corrida que
-  # publica: si algo de ese camino estaba roto, se descubria con la tag ya
-  # cortada, con el release a medias.
+  # The job that publishes cannot do it: it only runs under a release tag,
+  # and a tag is not cut until the release has been reviewed. That is, the
+  # whole path (native build, cap sync, signing with the CI key, artifact
+  # preflight) was NEVER exercised until the run that publishes: if
+  # something in that path was broken, it was discovered with the tag
+  # already cut, with the release half done.
   #
-  # Este job hace exactamente eso y se detiene antes de la API de Play:
-  # construye el AAB, lo firma con una key de CI, y corre el preflight
-  # completo con el scope 'bundle' (el artefacto se valida, la credencial no:
-  # un bundle se puede firmar y verificar sin publicar). Lo que demuestra es
-  # que el artefacto que se subiria es el que se cree: el versionCode y el
-  # package del bundle son los del package.json, y el material de firma no
-  # queda en el arbol de trabajo.
+  # This job does exactly that and stops before the Play API: it builds the
+  # AAB, signs it with a CI key, and runs the full preflight with the
+  # 'bundle' scope (the artifact is validated, the credential is not: a
+  # bundle can be signed and verified without publishing). What it proves is
+  # that the artifact that would be uploaded is the one that is believed: the
+  # versionCode and the package of the bundle are the ones of the
+  # package.json, and the signing material does not stay in the worktree.
   #
-  # La key de CI no es la upload key de Play: este job corre en cada pull
-  # request y ahi el codigo es el del pull request, asi que la upload key
-  # no puede estar disponible aca. Vive en el environment 'production'.
+  # The CI key is not the Play upload key: this job runs on every pull
+  # request and there the code is the one of the pull request, so the upload
+  # key cannot be available here. It lives in the 'production' environment.
   #
-  # El piso de versionCode PUBLISHED no se comprueba aqui: es una pregunta
-  # del release (que versionCode esta sirviendo Play), no del artefacto. Lo
-  # comprueba el job que publica, con el valor real de
-  # PLAY_MIN_VERSION_CODE y con la verificacion contra la API.
+  # The PUBLISHED versionCode floor is not checked here: it is a question of
+  # the release (which versionCode Play is serving), not of the artifact. The
+  # job that publishes checks it, with the real value of
+  # PLAY_MIN_VERSION_CODE and with the verification against the API.
   #
-  # Solo corre si el pull request toca la ruta de release: un PR que no toca
-  # el bundle no paga el build nativo.
+  # It only runs if the pull request touches the release path: a PR that does
+  # not touch the bundle does not pay for the native build.
   android_play_bundle:
     name: android_play_bundle
     runs-on: ubuntu-latest
@@ -574,9 +582,9 @@ jobs:
       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
       || (github.event_name == 'workflow_dispatch' && inputs.play_validate == true)
     steps:
-      # Con historial completo: el preflight deduce el piso de versionCode
-      # ya publicado del historial de releases del repositorio, y la
-      # diferencia con la base del pull request necesita el historial.
+      # With full history: the preflight deduces the already published
+      # versionCode floor from the release history of the repository, and the
+      # difference with the base of the pull request needs the history.
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
@@ -586,9 +594,9 @@ jobs:
         id: scope
         run: |
           set -euo pipefail
-          # La validacion manual contra Play no viene de un pull request:
-          # construye el bundle siempre, porque el objetivo es validar el
-          # artefacto de este ref contra la API de Play.
+          # The manual validation against Play does not come from a pull
+          # request: it always builds the bundle, because the goal is to
+          # validate the artifact of this ref against the Play API.
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             echo "build=true" >> "$GITHUB_OUTPUT"
             echo "the manual Play validation always rebuilds the bundle"
@@ -609,8 +617,8 @@ jobs:
             echo "the Android release path did not change in this pull request: the bundle is not rebuilt"
           fi
 
-      # El build nativo usa JDK 21, igual que el buildserver de F-Droid
-      # (front/mise.toml fija java 21).
+      # The native build uses JDK 21, the same as the F-Droid buildserver
+      # (front/mise.toml pins java 21).
       - uses: actions/setup-java@v4
         if: steps.scope.outputs.build == 'true'
         with:
@@ -629,7 +637,7 @@ jobs:
           cache: pnpm
           cache-dependency-path: front/pnpm-lock.yaml
 
-      # AGP 8.13 pide build-tools 35.0.0 o superior y compileSdk 36.
+      # AGP 8.13 requires build-tools 35.0.0 or higher and compileSdk 36.
       - name: Install the Android SDK
         if: steps.scope.outputs.build == 'true'
         uses: android-actions/setup-android@v4
@@ -641,8 +649,9 @@ jobs:
         working-directory: front
         run: pnpm install --frozen-lockfile
 
-      # `build:native` (no `build`) porque el cliente SSO nativo es distinto
-      # del web: el server valida redirect_url por match exacto.
+      # `build:native` (not `build`) because the native SSO client is
+      # different from the web one: the server validates redirect_url by
+      # exact match.
       - name: Build the native app
         if: steps.scope.outputs.build == 'true'
         working-directory: front
@@ -663,12 +672,12 @@ jobs:
         working-directory: front
         run: npx cap sync android
 
-      # La firma del release se resuelve por variables de entorno
-      # (KEYSTORE_FILE / KEYSTORE_PASSWORD / KEY_ALIAS). El
-      # `front/android/keystore.properties` local (gitignored) tiene prioridad
-      # sobre ellas, asi que si estuviera presente en el runner la firma
-      # seria la de ese archivo y no la de la upload key. En CI no debe
-      # existir: si existe, la build no seria deterministica.
+      # The release signing is resolved through environment variables
+      # (KEYSTORE_FILE / KEYSTORE_PASSWORD / KEY_ALIAS). The local
+      # `front/android/keystore.properties` (gitignored) has priority over
+      # them, so if it were present on the runner the signature would be the
+      # one of that file and not the one of the upload key. In CI it must not
+      # exist: if it exists, the build would not be deterministic.
       - name: Assert the signing inputs are deterministic
         if: steps.scope.outputs.build == 'true'
         run: |
@@ -678,8 +687,9 @@ jobs:
             exit 1
           fi
 
-      # La keystore de CI llega como secret (base64), fuera del worktree. NO
-      # es la upload key de Play: esa vive en el environment 'production'.
+      # The CI keystore arrives as a secret (base64), outside the worktree.
+      # It is NOT the Play upload key: that one lives in the 'production'
+      # environment.
       - name: Restore the CI signing keystore
         if: steps.scope.outputs.build == 'true'
         env:
@@ -701,8 +711,8 @@ jobs:
           KEY_ALIAS: ${{ vars.PLAY_CI_KEY_ALIAS }}
         run: ./gradlew bundleRelease --no-daemon
 
-      # El material de firma ya no hace falta: se borra antes del preflight,
-      # para que ningun paso posterior lo tenga en disco.
+      # The signing material is not needed anymore: it is deleted before the
+      # preflight, so that no later step has it on disk.
       - name: Remove the signing material
         if: always() && steps.scope.outputs.build == 'true'
         run: |
@@ -711,9 +721,9 @@ jobs:
           test ! -e "$RUNNER_TEMP/onespend-ci.keystore"
           echo "the signing material is out of the worktree"
 
-      # El tag de esta comprobacion es sintetico: sale de la version del
-      # package.json. No hay release todavia, pero la coherencia entre la
-      # version del tag y la del paquete se comprueba igual.
+      # The tag of this check is synthetic: it comes from the version of the
+      # package.json. There is no release yet, but the coherence between the
+      # version of the tag and the one of the package is checked anyway.
       - name: Read the app version
         id: manifest
         if: steps.scope.outputs.build == 'true'
@@ -722,33 +732,35 @@ jobs:
           version=$(node -p "require('./package.json').version")
           echo "tag=v$version" >> "$GITHUB_OUTPUT"
 
-      # Preflight del artefacto: scope 'bundle' (sin credencial, sin API) con
-      # la verificacion contra Play apagada. El piso se pone en 0 a proposito:
-      # el piso PUBLISHED lo comprueba el job que publica, con el valor real
-      # de PLAY_MIN_VERSION_CODE y con la API de Play.
+      # Artifact preflight: scope 'bundle' (no credential, no API) with the
+      # verification against Play turned off. The floor is set to 0 on
+      # purpose: the PUBLISHED floor is checked by the job that publishes,
+      # with the real value of PLAY_MIN_VERSION_CODE and with the Play API.
       - name: Preflight the bundle
         if: steps.scope.outputs.build == 'true'
         env:
           PLAY_TAG: ${{ steps.manifest.outputs.tag }}
           PLAY_AAB_PATH: front/android/app/build/outputs/bundle/release/app-release.aab
-          # La firma esperada aca es la de la key de CI, no la de la upload
-          # key de Play: la de Play se comprueba en el job que publica.
+          # The expected signature here is the one of the CI key, not the
+          # one of the Play upload key: the Play one is checked in the job
+          # that publishes.
           PLAY_EXPECTED_CERT_SHA1: ${{ vars.PLAY_CI_KEY_SHA1 }}
           PLAY_EXPECTED_CERT_SHA256: ${{ vars.PLAY_CI_KEY_SHA256 }}
           PLAY_MIN_VERSION_CODE: '0'
           PLAY_PACKAGE_NAME: ${{ vars.PLAY_PACKAGE_NAME || 'com.dowardev.onespend' }}
           PLAY_VERIFY_WITH_PLAY: off
           PLAY_PREFLIGHT_SCOPE: bundle
-          # Este job no usa ninguna credencial de Play: solo valida el
-          # artefacto firmado. Las credenciales ambientales se ignoran de
-          # forma explicita, porque la politica por defecto es bloquearlas.
+          # This job uses no Play credential at all: it only validates the
+          # signed artifact. The ambient credentials are ignored on
+          # purpose, because the default policy is to block them.
           PLAY_AMBIENT_CREDENTIALS: off
         run: bash .github/scripts/play-publish-preflight.sh
 
-      # El bundle firmado se pasa al job de validacion por artifact. El
-      # artifact se sube solo en la corrida manual: en un pull request no hay
-      # quien lo consuma y el bundle no necesita quedar publicado en ningun
-      # lado. El job que publica no lo usa: construye su propio bundle.
+      # The signed bundle is handed to the validation job as an artifact.
+      # The artifact is only uploaded in the manual run: on a pull request
+      # there is nobody to consume it and the bundle does not need to stay
+      # published anywhere. The job that publishes does not use it: it builds
+      # its own bundle.
       - name: Upload the signed bundle for the manual validation
         if: steps.scope.outputs.build == 'true' && github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v4
@@ -758,8 +770,8 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
-  # Validacion manual del camino de upload contra la API de Play: sin tag y
-  # sin crear un release. Corre solo por dispatch manual.
+  # Manual validation of the upload path against the Play API: without tag
+  # and without creating a release. It runs only by manual dispatch.
   android_play_validate:
     name: android_play_validate
     runs-on: ubuntu-latest
@@ -768,27 +780,30 @@ jobs:
     environment: production
     if: github.event_name == 'workflow_dispatch' && inputs.play_validate == true
     steps:
-      # La credencial de Play se puede verificar antes de la tag: este job
-      # la prueba contra la API viva (permisos, tracks y piso de versionCode
-      # publicado) y valida el bundle en local, sin tag y sin release.
+      # The Play credential can be verified before the tag: this job tests
+      # it against the live API (permissions, tracks and published
+      # versionCode floor) and validates the bundle locally, without tag and
+      # without release.
       #
-      # `fastlane supply --validate_only` es una validacion LOCAL: mira la
-      # firma y el manifest del AAB en la maquina, no sube el bundle a Play,
-      # no consume el versionCode y no crea ningun release.
+      # `fastlane supply --validate_only` is a LOCAL validation: it looks at
+      # the signature and the manifest of the AAB on the machine, it does not
+      # upload the bundle to Play, it does not consume the versionCode and it
+      # does not create any release.
       #
-      # Lo que este job NO prueba, y queda para el job que publica: que
-      # Play acepte ESE AAB (su certificate firmante registrado, su
-      # versionCode aceptable). Subir el bundle es lo unico que dispara esas
-      # comprobaciones, y subir consume el versionCode.
+      # What this job does NOT prove, and what stays for the job that
+      # publishes: that Play accepts THAT AAB (its registered signing
+      # certificate, its acceptable versionCode). Uploading the bundle is
+      # the only thing that triggers those checks, and uploading consumes the
+      # versionCode.
       #
-      # `android_play_bundle` no mapea la credencial ni la upload key.
+      # `android_play_bundle` does not map the credential nor the upload key.
       #
-      # `environment: production` es la frontera, no una formalidad: la
-      # credencial de Play es un secret del environment 'production', no del
-      # repositorio, asi que este job solo la ve despues de que un humano
-      # apruebe el deployment y de que la branch policy del environment
-      # acepte la ref. Un dispatch desde una ref arbitraria no alcanza la
-      # credencial, ni aunque su propio workflow la pida.
+      # `environment: production` is the boundary, not a formality: the Play
+      # credential is a secret of the 'production' environment, not of the
+      # repository, so this job only sees it after a human approves the
+      # deployment and the branch policy of the environment accepts the ref.
+      # A dispatch from an arbitrary ref does not reach the credential, not
+      # even if its own workflow asks for it.
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
@@ -800,9 +815,9 @@ jobs:
           name: play-aab-${{ github.run_id }}
           path: play-aab
 
-      # El step que trae Ruby y el step que instala el gem van separados: un
-      # step de GitHub Action no puede tener 'uses' y 'run' a la vez, y el
-      # workflow entero es invalido si uno lo intenta.
+      # The step that brings Ruby and the step that installs the gem are
+      # separate: a GitHub Action step cannot have 'uses' and 'run' at the
+      # same time, and the whole workflow is invalid if one tries it.
       - name: Install Fastlane
         uses: ruby/setup-ruby@v1
         with:
@@ -814,9 +829,9 @@ jobs:
           gem install fastlane -v 2.243.0 --no-document
           fastlane --version
 
-      # La credencial se valida con el mismo preflight del job que publica,
-      # para que un fallo diga si es la credencial o el bundle, y no un error
-      # generico de supply.
+      # The credential is validated with the same preflight as the job that
+      # publishes, so that a failure says whether it is the credential or the
+      # bundle, and not a generic supply error.
       - name: Verify the upload credential
         env:
           SUPPLY_JSON_KEY_DATA: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
@@ -845,11 +860,11 @@ jobs:
             echo "::error::SUPPLY_JSON_KEY_DATA is empty: the validation would fall back to ambient Google credentials" >&2
             exit 1
           fi
-          # Ninguna credencial ambiental puede responder por la validacion:
-          # la cuenta que valida es la explicita (SUPPLY_JSON_KEY_DATA), que
-          # en Supply tiene precedencia sobre Application Default
-          # Credentials. Aislar HOME y vaciar la variable deja constancia de
-          # que este paso no tiene una segunda identidad disponible.
+          # No ambient credential can answer for the validation: the
+          # account that validates is the explicit one (SUPPLY_JSON_KEY_DATA),
+          # which in Supply takes precedence over Application Default
+          # Credentials. Isolating HOME and emptying the variable leaves
+          # record that this step has no second identity available.
           unset GOOGLE_APPLICATION_CREDENTIALS
           export HOME="$RUNNER_TEMP/play-home"
           mkdir -p "$HOME"
@@ -876,17 +891,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # El repositorio sso es publico, asi que se clona por HTTPS sin token:
-      # GITHUB_TOKEN no permite checkout cross-repo, pero al ser publico no
-      # hace falta un PAT. Equivale al clone con CI_JOB_TOKEN de GitLab.
+      # The sso repository is public, so it is cloned over HTTPS without a
+      # token: GITHUB_TOKEN does not allow cross-repo checkout, but because
+      # it is public no PAT is needed. It is equivalent to the GitLab clone
+      # with CI_JOB_TOKEN.
       - name: Checkout sibling sso repository
         run: |
           rm -rf ../sso
           git clone --depth 1 --branch main https://github.com/dowardev/sso.git ../sso
 
-      # GitLab hacia el setup a mano: id_rsa + known_hosts + ~/.ssh/config con
-      # los algoritmos RSA legacy. Se replica igual: la accion
-      # webfactory/ssh-agent no tiene input para known_hosts.
+      # GitLab did the setup by hand: id_rsa + known_hosts + ~/.ssh/config
+      # with the legacy RSA algorithms. It is replicated the same way: the
+      # webfactory/ssh-agent action has no input for known_hosts.
       - name: Set up SSH
         env:
           SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
@@ -958,9 +974,9 @@ jobs:
         with:
           name: frontend-bundle
 
-      # GitLab hacia el setup a mano: id_rsa + known_hosts + ~/.ssh/config con
-      # los algoritmos RSA legacy. Se replica igual: la accion
-      # webfactory/ssh-agent no tiene input para known_hosts.
+      # GitLab did the setup by hand: id_rsa + known_hosts + ~/.ssh/config
+      # with the legacy RSA algorithms. It is replicated the same way: the
+      # webfactory/ssh-agent action has no input for known_hosts.
       - name: Set up SSH
         env:
           SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
@@ -993,25 +1009,25 @@ jobs:
           ssh -o ConnectTimeout=60 -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" "cd $DEPLOY_PATH_FRONTEND && tar xzvf dist.tar.gz && rm dist.tar.gz"
 
   # ============================================================
-  # STAGE: publish (Google Play, solo tags vX.Y.Z exactas)
+  # STAGE: publish (Google Play, only exact vX.Y.Z tags)
   # ============================================================
 
-  # Publica el AAB firmado en el track `beta` de Google Play, que es Open
-  # testing. La promocion a produccion NO es parte de este job: se hace a
-  # mano y revisada desde Play Console.
+  # Publishes the signed AAB in the `beta` track of Google Play, which is
+  # Open testing. The promotion to production is NOT part of this job: it
+  # is done by hand and reviewed from Play Console.
   #
-  # Decisiones del job:
-  #   - Solo tags de release exactas vX.Y.Z (release_gate.stable_release). Las
-  #     prereleases se publican a F-Droid, no a Play: Play recibe un release
-  #     por version.
-  #   - `environment: production` es el gate humano: el environment exige
-  #     revision de `dowardev`, asi que el upload no ocurre sin que alguien
-  #     lo apruebe.
-  #   - El AAB se firma con la upload key registrada en Play Console, que
-  #     llega como secret. El preflight compara el firmante del bundle con
-  #     el fingerprint esperado antes de tocar la API de Play.
-  #   - El bundle se firma en el job (no se reutiliza un artifact) porque la
-  #     firma depende del secret de la keystore.
+  # Decisions of the job:
+  #   - Only exact release tags vX.Y.Z (release_gate.stable_release). The
+  #     prereleases are published to F-Droid, not to Play: Play receives one
+  #     release per version.
+  #   - `environment: production` is the human gate: the environment
+  #     requires the review of `dowardev`, so the upload does not happen
+  #     without somebody approving it.
+  #   - The AAB is signed with the upload key registered in Play Console,
+  #     which arrives as a secret. The preflight compares the signer of the
+  #     bundle with the expected fingerprint before touching the Play API.
+  #   - The bundle is signed inside the job (no artifact is reused) because
+  #     the signature depends on the keystore secret.
   android_play_publish:
     name: android_play_publish
     runs-on: ubuntu-latest
@@ -1020,21 +1036,22 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v') && needs.release_gate.outputs.stable_release == 'true'
     environment: production
     steps:
-      # Con historial completo: el preflight deduce el ultimo versionCode
-      # publicado del historial de releases del repositorio, no solo de la
-      # variable manual. Sin las tags, ese piso no se puede deducir.
+      # With full history: the preflight deduces the last published
+      # versionCode from the release history of the repository, not only from
+      # the manual variable. Without the tags, that floor cannot be deduced.
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
           fetch-tags: true
 
-      # La credencial se verifica ANTES de compilar.
+      # The credential is verified BEFORE compiling.
       #
-      # Autenticar contra la API de Play cuesta segundos: una cuenta
-      # deshabilitada, una clave que ya no es la de esa cuenta, o una cuenta
-      # sin permiso sobre la app tienen que fallar aca, y no despues de un
-      # build nativo completo. El scope 'credentials' no toca el tag, la
-      # version ni el bundle: solo la credencial que va a publicar.
+      # Authenticating against the Play API takes seconds: a disabled
+      # account, a key that is no longer the one of that account, or an
+      # account without permission on the app have to fail here, and not
+      # after a full native build. The 'credentials' scope does not touch
+      # the tag, the version nor the bundle: only the credential that is
+      # going to publish.
       - name: Verify the Play credential
         env:
           PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
@@ -1044,8 +1061,8 @@ jobs:
           PLAY_PREFLIGHT_SCOPE: credentials
         run: bash .github/scripts/play-publish-preflight.sh
 
-      # El build nativo usa JDK 21, igual que el buildserver de F-Droid
-      # (front/mise.toml fija java 21).
+      # The native build uses JDK 21, the same as the F-Droid buildserver
+      # (front/mise.toml pins java 21).
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -1061,7 +1078,7 @@ jobs:
           cache: pnpm
           cache-dependency-path: front/pnpm-lock.yaml
 
-      # AGP 8.13 pide build-tools 35.0.0 o superior y compileSdk 36.
+      # AGP 8.13 requires build-tools 35.0.0 or higher and compileSdk 36.
       - name: Install the Android SDK
         uses: android-actions/setup-android@v4
         with:
@@ -1071,15 +1088,15 @@ jobs:
         working-directory: front
         run: pnpm install --frozen-lockfile
 
-      # Fastlane >= 2.243 exige Ruby >= 3.3.
+      # Fastlane >= 2.243 requires Ruby >= 3.3.
       #
-      # Se instala ANTES de compilar: si Ruby o el gem no se pueden instalar,
-      # el fallo tiene que venir antes de gastar minutos en un bundle que no
-      # se podria subir.
+      # It is installed BEFORE compiling: if Ruby or the gem cannot be
+      # installed, the failure has to come before spending minutes on a
+      # bundle that could not be uploaded.
       #
-      # El step que trae Ruby y el step que instala el gem van separados: un
-      # step de GitHub Action no puede tener 'uses' y 'run' a la vez, y el
-      # workflow entero es invalido si uno lo intenta.
+      # The step that brings Ruby and the step that installs the gem are
+      # separate: a GitHub Action step cannot have 'uses' and 'run' at the
+      # same time, and the whole workflow is invalid if one tries it.
       - name: Install Fastlane
         uses: ruby/setup-ruby@v1
         with:
@@ -1091,8 +1108,9 @@ jobs:
           gem install fastlane -v 2.243.0 --no-document
           fastlane --version
 
-      # `build:native` (no `build`) porque el cliente SSO nativo es distinto
-      # del web: el server valida redirect_url por match exacto.
+      # `build:native` (not `build`) because the native SSO client is
+      # different from the web one: the server validates redirect_url by
+      # exact match.
       - name: Build the native app
         working-directory: front
         env:
@@ -1111,12 +1129,12 @@ jobs:
         working-directory: front
         run: npx cap sync android
 
-      # La firma del release se resuelve por variables de entorno
-      # (KEYSTORE_FILE / KEYSTORE_PASSWORD / KEY_ALIAS). El
-      # `front/android/keystore.properties` local (gitignored) tiene prioridad
-      # sobre ellas, asi que si estuviera presente en el runner la firma
-      # seria la de ese archivo y no la de la upload key. En CI no debe
-      # existir: si existe, la build no seria deterministica.
+      # The release signing is resolved through environment variables
+      # (KEYSTORE_FILE / KEYSTORE_PASSWORD / KEY_ALIAS). The local
+      # `front/android/keystore.properties` (gitignored) has priority over
+      # them, so if it were present on the runner the signature would be the
+      # one of that file and not the one of the upload key. In CI it must not
+      # exist: if it exists, the build would not be deterministic.
       - name: Assert the signing inputs are deterministic
         run: |
           set -euo pipefail
@@ -1125,15 +1143,15 @@ jobs:
             exit 1
           fi
 
-      # La keystore de upload llega como secret (base64) y se materializa
-      # FUERA del worktree, en el directorio temporal del runner: ningun paso
-      # posterior puede arrastrar el material de firma con el arbol de trabajo.
-      # Ese secret es del environment 'production', no del repositorio: solo
-      # este job puede leerlo.
+      # The upload keystore arrives as a secret (base64) and is materialized
+      # OUTSIDE the worktree, in the temporary directory of the runner: no
+      # later step can drag the signing material along with the worktree.
+      # That secret belongs to the 'production' environment, not to the
+      # repository: only this job can read it.
       #
-      # Se restaura DESPUES del build nativo y del sync de Capacitor: durante
-      # esos pasos la keystore no existe en disco, asi que ningun script de
-      # build puede leerla ni copiarla.
+      # It is restored AFTER the native build and the Capacitor sync: during
+      # those steps the keystore does not exist on disk, so no build script
+      # can read it nor copy it.
       - name: Restore the upload keystore
         env:
           PLAY_KEYSTORE_BASE64: ${{ secrets.PLAY_KEYSTORE_BASE64 }}
@@ -1154,10 +1172,10 @@ jobs:
           KEY_ALIAS: ${{ vars.PLAY_KEY_ALIAS }}
         run: ./gradlew bundleRelease --no-daemon
 
-      # El material de firma ya no hace falta: se borra antes del preflight y
-      # del upload, para que ningun paso posterior lo tenga en disco. Las
-      # variables de signing tampoco llegan al upload: son entorno de un solo
-      # paso, y aqui se limpian de forma explicita.
+      # The signing material is not needed anymore: it is deleted before the
+      # preflight and the upload, so that no later step has it on disk. The
+      # signing variables do not reach the upload either: they are the
+      # environment of a single step, and here they are cleaned explicitly.
       - name: Remove the signing material
         if: always()
         run: |
@@ -1167,9 +1185,9 @@ jobs:
           unset KEYSTORE_FILE KEYSTORE_PASSWORD KEY_ALIAS
           echo "the signing material is out of the worktree and out of the environment"
 
-      # Gate antes de la API de Play: tag exacta, version coherente,
-      # versionCode mayor al publicado, bundle firmado con la clave esperada
-      # y credenciales presentes.
+      # Gate before the Play API: exact tag, coherent version, versionCode
+      # greater than the published one, bundle signed with the expected key
+      # and credentials present.
       - name: Preflight the Play upload
         env:
           PLAY_TAG: ${{ github.ref_name }}
@@ -1183,27 +1201,28 @@ jobs:
           PLAY_VERIFY_WITH_PLAY: required
         run: bash .github/scripts/play-publish-preflight.sh
 
-      # `fastlane supply` sube el bundle al track pedido. Las credenciales
-      # llegan por variable de entorno, no como argumento, para que no
-      # aparezcan en la linea de comandos.
+      # `fastlane supply` uploads the bundle to the requested track. The
+      # credentials arrive through an environment variable, not as an
+      # argument, so that they do not appear in the command line.
       #
-      # La ficha de la tienda (titulo, descripciones) NO se sube en este paso
-      # a proposito: el directorio compartido con F-Droid usa los locales
-      # `en-US` y `es`, y Play solo acepta `es-ES`, `es-419` y `es-US`.
-      # Subirlo haria fallar la edicion completa de Play (y ademas pisaria el
-      # listing ya publicado).
+      # The store listing (title, descriptions) is NOT uploaded in this step
+      # on purpose: the directory shared with F-Droid uses the locales
+      # `en-US` and `es`, and Play only accepts `es-ES`, `es-419` and
+      # `es-US`. Uploading it would make the whole Play edit fail (and it
+      # would also overwrite the already published listing).
       #
-      # Las release notes SI se suben, pero con un metadata path propio que
-      # arma el paso anterior: unicamente el changelog del versionCode que se
-      # publica, con los locales que Play acepta. Las notas tienen que viajar
-      # con el binario en el mismo edit de Play: una release ya publicada
-      # descarta las notas que se le agregan despues.
-      # La credencial que fastlane va a consumir se valida aqui, con la misma
-      # variable de entorno que usa el upload (`SUPPLY_JSON_KEY_DATA`), y no
-      # con la del paso anterior. Asi queda atada a la identidad documentada:
-      # si la credencial no esta, o no es la identidad esperada, el job falla
-      # antes de tocar la API de Play en vez de caer en silencio al fallback
-      # de Application Default Credentials.
+      # The release notes ARE uploaded, but with their own metadata path that
+      # the previous step builds: only the changelog of the versionCode that
+      # is published, with the locales that Play accepts. The notes have to
+      # travel with the binary in the same Play edit: a release that is
+      # already published discards the notes that are added later.
+      # The credential that fastlane is going to consume is validated here,
+      # with the same environment variable that the upload uses
+      # (`SUPPLY_JSON_KEY_DATA`), and not with the one of the previous step.
+      # That way it stays tied to the documented identity: if the credential
+      # is not there, or it is not the expected identity, the job fails
+      # before touching the Play API instead of silently falling back to
+      # Application Default Credentials.
       - name: Verify the upload credential
         env:
           SUPPLY_JSON_KEY_DATA: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
@@ -1242,11 +1261,11 @@ jobs:
             echo "::error::SUPPLY_JSON_KEY_DATA is empty: the upload would fall back to ambient Google credentials" >&2
             exit 1
           fi
-          # Ninguna credencial ambiental puede responder por la publicacion:
-          # la cuenta que publica es la explicita (SUPPLY_JSON_KEY_DATA), que
-          # en Supply tiene precedencia sobre Application Default
-          # Credentials. Aislar HOME y vaciar la variable deja constancia de
-          # que este paso no tiene una segunda identidad disponible.
+          # No ambient credential can answer for the publication: the
+          # account that publishes is the explicit one (SUPPLY_JSON_KEY_DATA),
+          # which in Supply takes precedence over Application Default
+          # Credentials. Isolating HOME and emptying the variable leaves
+          # record that this step has no second identity available.
           unset GOOGLE_APPLICATION_CREDENTIALS
           export HOME="$RUNNER_TEMP/play-home"
           mkdir -p "$HOME"
@@ -1276,7 +1295,7 @@ jobs:
             --timeout 600
 
   # ============================================================
-  # STAGE: rollback (manual en GitLab -> workflow_dispatch)
+  # STAGE: rollback (manual in GitLab -> workflow_dispatch)
   # ============================================================
 
   rollback_backend:
@@ -1290,9 +1309,9 @@ jobs:
           fetch-depth: 0
           fetch-tags: true
 
-      # GitLab hacia el setup a mano: id_rsa + known_hosts + ~/.ssh/config con
-      # los algoritmos RSA legacy. Se replica igual: la accion
-      # webfactory/ssh-agent no tiene input para known_hosts.
+      # GitLab did the setup by hand: id_rsa + known_hosts + ~/.ssh/config
+      # with the legacy RSA algorithms. It is replicated the same way: the
+      # webfactory/ssh-agent action has no input for known_hosts.
       - name: Set up SSH
         env:
           SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
@@ -1327,7 +1346,7 @@ jobs:
           else
             PREVIOUS_TAG=$(git tag --list "v*" --sort=-version:refname | sed -n '2p')
           fi
-          if [ -z "$PREVIOUS_TAG" ]; then echo "No hay tag anterior para rollback"; exit 1; fi
+          if [ -z "$PREVIOUS_TAG" ]; then echo "No previous tag to roll back to"; exit 1; fi
           echo "Rolling back to $PREVIOUS_TAG"
           git checkout "$PREVIOUS_TAG"
           tar -czf /tmp/backend.tar.gz \
@@ -1379,9 +1398,9 @@ jobs:
           cache: pnpm
           cache-dependency-path: front/pnpm-lock.yaml
 
-      # GitLab hacia el setup a mano: id_rsa + known_hosts + ~/.ssh/config con
-      # los algoritmos RSA legacy. Se replica igual: la accion
-      # webfactory/ssh-agent no tiene input para known_hosts.
+      # GitLab did the setup by hand: id_rsa + known_hosts + ~/.ssh/config
+      # with the legacy RSA algorithms. It is replicated the same way: the
+      # webfactory/ssh-agent action has no input for known_hosts.
       - name: Set up SSH
         env:
           SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
@@ -1416,7 +1435,7 @@ jobs:
           else
             PREVIOUS_TAG=$(git tag --list "v*" --sort=-version:refname | sed -n '2p')
           fi
-          if [ -z "$PREVIOUS_TAG" ]; then echo "No hay tag anterior para rollback"; exit 1; fi
+          if [ -z "$PREVIOUS_TAG" ]; then echo "No previous tag to roll back to"; exit 1; fi
           echo "Rolling back to $PREVIOUS_TAG"
           git checkout "$PREVIOUS_TAG"
           cd front

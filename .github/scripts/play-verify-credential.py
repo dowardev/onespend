@@ -1,34 +1,34 @@
 #!/usr/bin/env python3
-"""Verifica el service account de Google Play antes de publicar.
+"""Verifies the Google Play service account before publishing.
 
-Responde a dos preguntas que el preflight no podia responder por si solo:
+It answers two questions that the preflight could not answer on its own:
 
-  1. ¿La credencial autentica?  Se firma un JWT con la clave privada del
-     service account y se lo cambia por un access token en el endpoint de
-     tokens de Google. Una cuenta deshabilitada, una clave invalida o una
-     clave que ya no corresponde a la cuenta fallan aca, con un mensaje
-     preciso, en vez de fallar mas tarde en la API de Play.
-  2. ¿Que versionCode esta publicado de verdad?  Se leen los tracks de la
-     app y se mira el estado de cada release: solo una release que Play
-     esta sirviendo a los usuarios (inProgress, completed) cuenta como
-     publicada. Ese es el piso real de la publicacion: una variable del
-     repositorio puede quedar vieja, el estado de Play no.
+  1. Does the credential authenticate?  A JWT is signed with the private
+     key of the service account and traded for an access token at the token
+     endpoint of Google. A disabled account, an invalid key or a key that
+     no longer belongs to the account fail here, with a precise message,
+     instead of failing later in the Play API.
+  2. Which versionCode is really published?  The tracks of the app are
+     read and the status of every release is inspected: only a release
+     that Play is serving to users (inProgress, completed) counts as
+     published. That is the real floor of the publication: a repository
+     variable can go stale, the state of Play does not.
 
-     Una release en draft (aun no se sirve a nadie) o detenida (halted, ya no
-     se sirve a nadie) no esta publicada, asi que no se presenta como tal.
-     Sus versionCodes estan igual consumidos: Google Play no reutiliza un
-     versionCode que ya recibio, en ningun track, ni siquiera en una release
-     en draft. Por eso el script informa los dos numeros y deja que el
-     preflight distinga uno del otro.
+     A release in draft (not served to anyone yet) or halted (not served to
+     anyone anymore) is not published, so it is not presented as such.
+     Its versionCodes are consumed anyway: Google Play does not reuse a
+     versionCode it already received, in any track, not even in a release
+     in draft. That is why the script reports both numbers and lets the
+     preflight tell one from the other.
 
-El script solo usa la biblioteca estandar. Imprime en stdout:
+The script only uses the standard library. It prints on stdout:
 
-    OK <versionCode_publicado> <cantidad_de_tracks> <versionCode_reservado>
+    OK <published_versionCode> <number_of_tracks> <reserved_versionCode>
 
-donde <versionCode_publicado> es el mayor versionCode de una release que Play
-sirve a los usuarios y <versionCode_reservado> es el mayor versionCode de una
-release que Play todavia no sirve. En stderr el motivo del fallo, con codigo
-de salida 1.
+where <published_versionCode> is the highest versionCode of a release that
+Play serves to users and <reserved_versionCode> is the highest versionCode of
+a release that Play does not serve yet. On stderr the reason of the failure,
+with exit code 1.
 """
 
 import argparse
@@ -44,15 +44,15 @@ import urllib.parse
 import urllib.request
 
 SCOPE = "https://www.googleapis.com/auth/androidpublisher"
-# Estados de una release segun la API de Play: solo estas dos se sirven a los
-# usuarios (inProgress: a una fraccion de usuarios; completed: a todos).
+# Release statuses according to the Play API: only these two are served to
+# users (inProgress: to a fraction of users; completed: to all of them).
 LIVE_RELEASE_STATUSES = ("inprogress", "completed")
 DEFAULT_TOKEN_URL = "https://oauth2.googleapis.com/token"
 DEFAULT_PLAY_API_URL = "https://androidpublisher.googleapis.com/androidpublisher/v3/applications"
 
 
 class ProbeError(Exception):
-    """Un fallo con un mensaje que se puede mostrar al operador."""
+    """A failure with a message that can be shown to the operator."""
 
 
 def base64url(raw):
@@ -60,7 +60,7 @@ def base64url(raw):
 
 
 def sign_rs256(private_key_path, message, openssl):
-    """Firma el JWT con la clave privada (RS256)."""
+    """Signs the JWT with the private key (RS256)."""
     process = subprocess.run(
         [openssl, "dgst", "-sha256", "-sign", private_key_path],
         input=message.encode("ascii"),
@@ -132,11 +132,11 @@ def fetch_access_token(client_email, private_key_path, token_url, timeout, opens
 
 
 def version_code_of(entry):
-    """Normaliza un versionCode de la API a entero.
+    """Normalizes a versionCode of the API into an integer.
 
-    La API expone los versionCodes de una release como strings, pero una
-    variante del esquema puede traerlos como objetos con el campo
-    versionCode. Las dos formas valen lo mismo.
+    The API exposes the versionCodes of a release as strings, but a
+    variant of the schema can bring them as objects with the versionCode
+    field. Both shapes mean the same.
     """
     if isinstance(entry, dict):
         entry = entry.get("versionCode")
@@ -147,13 +147,14 @@ def version_code_of(entry):
 
 
 def open_edit(token, package_name, play_api_url, timeout):
-    """Abre un edit de la app y devuelve su id.
+    """Opens an edit of the app and returns its id.
 
-    En la API v3 los tracks cuelgan de un edit: no existe un
-    `applications/{packageName}/tracks`, esa ruta responde 404 con una pagina
-    HTML. Leer los tracks por ahi hacia creer que la service account no
-    veia la app cuando en realidad la veia perfecto. Por eso el probe abre
-    un edit primero y los tracks se leen de ahi.
+    In the v3 API the tracks hang from an edit: there is no
+    `applications/{packageName}/tracks`, that route answers 404 with an
+    HTML page. Reading the tracks there used to make the preflight
+    conclude that the service account did not see the app when in reality
+    it saw it perfectly. That is why the probe opens an edit first and the
+    tracks are read from there.
     """
     url = "%s/%s/edits" % (play_api_url.rstrip("/"), urllib.parse.quote(package_name))
     try:
@@ -182,7 +183,7 @@ def open_edit(token, package_name, play_api_url, timeout):
 
 
 def close_edit(token, package_name, play_api_url, edit_id, timeout):
-    """Cierra el edit. Un edit abierto bloquea los edits siguientes."""
+    """Closes the edit. An open edit blocks the following edits."""
     url = "%s/%s/edits/%s" % (
         play_api_url.rstrip("/"),
         urllib.parse.quote(package_name),
@@ -195,16 +196,17 @@ def close_edit(token, package_name, play_api_url, edit_id, timeout):
         with urllib.request.urlopen(request, timeout=timeout):
             pass
     except Exception:
-        pass  # el edit expira solo: no es un fallo del probe
+        pass  # the edit expires on its own: it is not a failure of the probe
 
 
 def fetch_release_state(token, package_name, play_api_url, timeout):
-    """Devuelve (tracks, codes_vivos, codes_reservados).
+    """Returns (tracks, live_codes, reserved_codes).
 
-    codes_vivos: versionCodes de releases que Play esta sirviendo a los
-    usuarios (inProgress, completed).
-    codes_reservados: versionCodes de releases que no se sirven a los
-    usuarios: en draft todavia no se servieron, en halted ya no se sirven.
+    live_codes: versionCodes of the releases that Play is serving to users
+    (inProgress, completed).
+    reserved_codes: versionCodes of the releases that are not served to
+    users: in draft they were not served yet, in halted they are not served
+    anymore.
     """
     edit_id = open_edit(token, package_name, play_api_url, timeout)
     try:

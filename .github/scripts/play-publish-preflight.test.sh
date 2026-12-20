@@ -165,15 +165,14 @@ echo "oneSpend" > "$plain_package_dir/payload.txt"
 signed_jar="$work_dir/signed-plain.aab"
 sign_dir "$signed_jar" "$plain_package_dir"
 
-# The same bundle, con otra forma del schema del manifest. aapt2 no siempre
-# escribio los atributos en el campo 4: con los atributos en el campo 3 (y el
-# nombre en el 2 o en el 1) el preflight tiene que seguir leyendo el bundle,
-# porque un cambio de schema no puede dejar sin poder verificar el artefacto
-# que se sube.
+# The same bundle, with another shape of the manifest schema. aapt2 does not
+# always write the attributes in field 4: with the attributes in field 3
+# (and the name in 2 or in 1) the preflight still has to read the bundle,
+# because a schema change cannot leave the uploaded artifact unverifiable.
 #
 # make_manifest_variant <path> <version_code> <version_name> \
-#   <campo de los atributos> <campo del nombre> <campo del valor> \
-#   <1 si el campo 1 es el namespace, 0 si es el nombre>
+#   <attributes field> <name field> <value field> \
+#   <1 if field 1 is the namespace, 0 if it is the name>
 make_manifest_variant() {
   local path="$1" version_code="$2" version_name="$3"
   local attribute_field="$4" name_field="$5" value_field="$6" namespace_first="$7"
@@ -247,9 +246,9 @@ make_manifest_variant "$proto_package_dir/base/manifest/AndroidManifest.xml" \
 proto_aab="$work_dir/proto.aab"
 sign_dir "$proto_aab" "$proto_package_dir"
 
-# Un bundle cuyo manifest no declara el package: el preflight no puede
-# confirmar que sea la app que se va a publicar, y no puede seguir en
-# silencio como si el campo coincidiera.
+# A bundle whose manifest does not declare the package: the preflight cannot
+# confirm that it is the app that is going to be published, and it cannot
+# continue silently as if the field had matched.
 no_package_dir="$work_dir/pkg-no-package"
 mkdir -p "$no_package_dir/base/manifest"
 echo "oneSpend" > "$no_package_dir/payload.txt"
@@ -258,7 +257,7 @@ make_manifest "$no_package_dir/base/manifest/AndroidManifest.xml" \
 no_package_aab="$work_dir/no-package.aab"
 sign_dir "$no_package_aab" "$no_package_dir"
 
-# Un bundle cuyo manifest no declara la version.
+# A bundle whose manifest does not declare the version.
 no_version_dir="$work_dir/pkg-no-version"
 mkdir -p "$no_version_dir/base/manifest"
 echo "oneSpend" > "$no_version_dir/payload.txt"
@@ -267,7 +266,7 @@ make_manifest "$no_version_dir/base/manifest/AndroidManifest.xml" \
 no_version_aab="$work_dir/no-version.aab"
 sign_dir "$no_version_aab" "$no_version_dir"
 
-# Un bundle de otra aplicacion.
+# A bundle of another application.
 other_app_dir="$work_dir/pkg-other-app"
 mkdir -p "$other_app_dir/base/manifest"
 echo "oneSpend" > "$other_app_dir/payload.txt"
@@ -347,8 +346,8 @@ git -C "$history_repo" -c user.email=preflight@example.com \
   -c user.name="Preflight Test" commit -q -m "release 0.82.0"
 git -C "$history_repo" tag v0.82.0
 
-# Un repositorio con una sola tag: sirve para probar el efecto de cada tag
-# por separado sobre el piso publicado.
+# A repository with a single tag: it serves to test the effect of each tag
+# separately on the published floor.
 make_history_repo() {
   local dir="$1" tag="$2" version="$3" code="$4"
   mkdir -p "$dir/front"
@@ -361,15 +360,15 @@ make_history_repo() {
   git -C "$dir" tag "$tag"
 }
 
-# Una tag con un sufijo que no es alpha, beta, rc ni dryrun no es una
-# release: el gate del workflow no la publica, asi que su versionCode nunca
-# llego a Play y no puede bloquear un versionCode valido.
+# A tag with a suffix that is not alpha, beta, rc nor dryrun is not a
+# release: the workflow gate does not publish it, so its versionCode never
+# reached Play and it cannot block a valid versionCode.
 history_repo_unknown="$work_dir/history-unknown"
 make_history_repo "$history_repo_unknown" "v0.82.0-unofficial.1" "0.82.0" "8400"
 
-# Un prerelease (alpha, beta, rc, dryrun) es una release para F-Droid, pero
-# no llega a Google Play: su versionCode nunca se publico en Play, asi que no
-# puede ser el piso de lo que Play ya tiene.
+# A prerelease (alpha, beta, rc, dryrun) is a release for F-Droid, but it
+# does not reach Google Play: its versionCode was never published to Play,
+# so it cannot be the floor of what Play already has.
 history_repo_rc="$work_dir/history-rc"
 make_history_repo "$history_repo_rc" "v0.82.0-rc.1" "0.82.0" "8400"
 
@@ -479,100 +478,103 @@ run_case "fractional-version-code" 1 "versionCode" PLAY_PACKAGE_JSON="$work_dir/
 echo '{"name":"oneSpend","version":"0.83.0","versionCode":"8300"}' > "$work_dir/string-version-code.json"
 run_case "string-version-code" 1 "versionCode" PLAY_PACKAGE_JSON="$work_dir/string-version-code.json"
 
-# ------------------------------------------- el bundle tiene que coincidir
-# El versionCode que se sube es el del bundle. Si el manifest del AAB y el
-# package.json no coinciden, se sube una version distinta de la revisada.
+# ------------------------------------------- the bundle has to match
+# The versionCode that gets uploaded is the one of the bundle. If the AAB
+# manifest and the package.json do not match, a different version from the
+# reviewed one gets uploaded.
 run_case "bundle-version-code-mismatch" 1 "the built bundle declares versionCode 8200" \
   PLAY_AAB_PATH="$other_version_aab"
 
-# Un bundle sin manifest no es un bundle: no se puede atar a la version.
+# A bundle without a manifest is not a bundle: it cannot be tied to the
+# version.
 run_case "bundle-without-manifest" 1 "has no readable manifest" PLAY_AAB_PATH="$signed_jar"
 
-# Un bundle cuyo manifest no declara el package no se puede atar a la app
-# que se va a publicar: el control tiene que fallar, no seguir en silencio
-# como si el campo hubiera coincidido.
+# A bundle whose manifest does not declare the package cannot be tied to the
+# app that is going to be published: the check has to fail, not continue
+# silently as if the field had matched.
 run_case "bundle-without-package" 1 "does not declare a package" \
   PLAY_AAB_PATH="$no_package_aab"
 
-# Lo mismo con la version: un campo que no se puede leer no es un campo que
-# coincide.
+# The same with the version: a field that cannot be read is not a field that
+# matches.
 run_case "bundle-without-version-name" 1 "does not declare a version name" \
   PLAY_AAB_PATH="$no_version_aab"
 
-# Y un bundle de otra aplicacion.
+# And a bundle of another application.
 run_case "bundle-of-another-app" 1 "but the expected package is" \
   PLAY_AAB_PATH="$other_app_aab"
 
-# El manifest de un bundle puede venir con otro layout de aapt2: los
-# atributos en el campo 3 en vez del 4. El preflight tiene que leer el
-# bundle igual, porque un cambio de schema no puede dejar sin verificar el
-# artefacto que se sube.
+# The manifest of a bundle can come with another aapt2 layout: the
+# attributes in field 3 instead of 4. The preflight has to read the bundle
+# anyway, because a schema change cannot leave the uploaded artifact
+# unverified.
 run_case "manifest-layout-attributes-in-field-3" 0 "play-publish-preflight: OK" \
   PLAY_AAB_PATH="$variant_aab"
 
-# Y con el nombre del atributo en el campo 1 (el layout de Resources.proto).
+# And with the attribute name in field 1 (the Resources.proto layout).
 run_case "manifest-layout-resources-proto" 0 "play-publish-preflight: OK" \
   PLAY_AAB_PATH="$proto_aab"
 
-# ------------------------------------ piso publicado deduced del historial
-# La variable manual no es la unica fuente del piso: si quedo vieja, el
-# historial de releases del repositorio sigue diciendo cual fue el ultimo
-# versionCode publicado, y un versionCode repetido no pasa.
+# ------------------------------------ published floor deduced from history
+# The manual variable is not the only source of the floor: if it went stale,
+# the release history of the repository still says what the last published
+# versionCode was, and a repeated versionCode does not pass.
 run_case "published-floor-from-history" 1 "is not greater than the last published versionCode 8200" \
   PLAY_PACKAGE_JSON="$work_dir/package-old-code.json" \
   PLAY_MIN_VERSION_CODE="8000" \
   PLAY_REPO_ROOT="$history_repo" \
   PLAY_PACKAGE_JSON_REL="front/package.json"
 
-# Con el historial disponible, un versionCode nuevo si pasa aunque la variable
-# manual este vieja.
+# With the history available, a new versionCode does pass even if the manual
+# variable is stale.
 run_case "published-floor-from-history-ok" 0 "play-publish-preflight: OK" \
   PLAY_MIN_VERSION_CODE="8000" \
   PLAY_REPO_ROOT="$history_repo" \
   PLAY_PACKAGE_JSON_REL="front/package.json"
 
-# Sin historial (un checkout sin tags, o un directorio que no es un repo) el
-# preflight sigue funcionando con la variable manual.
+# Without history (a checkout without tags, or a directory that is not a
+# repository) the preflight keeps working with the manual variable.
 run_case "published-floor-without-history" 0 "play-publish-preflight: OK" \
   PLAY_REPO_ROOT="$work_dir/not-a-repository"
 
-# Una tag que no es una release no cuenta en el piso: si contara, un
-# versionCode valido quedaria bloqueado por algo que nunca se publico.
+# A tag that is not a release does not count towards the floor: if it did, a
+# valid versionCode would be blocked by something that was never published.
 run_case "published-floor-ignores-unknown-prerelease" 0 "play-publish-preflight: OK" \
   PLAY_MIN_VERSION_CODE="8000" \
   PLAY_REPO_ROOT="$history_repo_unknown" \
   PLAY_PACKAGE_JSON_REL="front/package.json"
 
-# Un prerelease no cuenta en el piso publicado: las prereleases van a
-# F-Droid y nunca a Google Play, asi que un versionCode valido no puede
-# quedar bloqueado por una release que Play nunca vio.
+# A prerelease does not count towards the published floor: the prereleases
+# go to F-Droid and never to Google Play, so a valid versionCode cannot be
+# blocked by a release that Play never saw.
 run_case "published-floor-ignores-prerelease" 0 "play-publish-preflight: OK" \
   PLAY_MIN_VERSION_CODE="8000" \
   PLAY_REPO_ROOT="$history_repo_rc" \
   PLAY_PACKAGE_JSON_REL="front/package.json"
 
-# ------------------------------------------- forma canonica del minimo
-# El piso se compara en bash, y bash lee un numero con ceros a la izquierda
-# como octal: un valor como 08300 no es un numero valido en esa base, la
-# comparacion devuelve error y estado falso, y el piso no se compararia
-# contra nada. Un valor no canonico tiene que rechazarse, no aceptarse.
+# ------------------------------------------- canonical shape of the minimum
+# The floor is compared in bash, and bash reads a number with leading zeros
+# as octal: a value like 08300 is not a valid number in that base, the
+# comparison returns an error and a false status, and the floor would be
+# compared against nothing. A non canonical value has to be rejected, not
+# accepted.
 run_case "play-min-version-code-with-leading-zeros" 1 "must be a decimal number without leading zeros" \
   PLAY_MIN_VERSION_CODE="08300"
 
-# --------------------------------------------------------- identidad
-# La credencial tiene que pertenecer a la identidad documentada: un
-# service account equivocado publicaria con una cuenta que nadie reviso.
+# --------------------------------------------------------- identity
+# The credential has to belong to the documented identity: a wrong service
+# account would publish with an account nobody reviewed.
 run_case "identity-mismatch" 1 "but the expected one is" \
   PLAY_EXPECTED_CLIENT_EMAIL="someone-else@oneSpend.iam.gserviceaccount.com"
 
-# Sin identidad esperada no hay con que comparar: el preflight no puede
-# afirmar que la credencial sea la correcta.
+# Without an expected identity there is nothing to compare against: the
+# preflight cannot claim the credential is the right one.
 run_case "missing-expected-identity" 1 "PLAY_EXPECTED_CLIENT_EMAIL is empty" \
   PLAY_EXPECTED_CLIENT_EMAIL=""
 
-# ------------------------------------------ clave privada utilizable
-# Con una clave privada truncada el upload falla al firmar el JWT, en la API,
-# con un error que no dice cual fue el problema.
+# ------------------------------------------ usable private key
+# With a truncated private key the upload fails while signing the JWT, inside
+# the API, with an error that does not say what the problem was.
 if command -v openssl > /dev/null 2>&1; then
   run_case "unusable-private-key" 1 "not a usable private key" \
     PLAY_SERVICE_ACCOUNT_JSON='{"type":"service_account","client_email":"play@oneSpend.iam.gserviceaccount.com","private_key":"-----BEGIN PRIVATE KEY-----\nnot-a-key\n-----END PRIVATE KEY-----\n"}'
@@ -581,15 +583,15 @@ else
 fi
 
 # ------------------------------------------------- ambient credentials
-# Supply usa la credencial explicita (SUPPLY_JSON_KEY_DATA) y esa tiene
-# precedencia sobre Application Default Credentials. Sin una politica
-# explicita el preflight falla cerrado: la credencial ambiental se reporta
-# como un error, no como una advertencia.
+# Supply uses the explicit credential (SUPPLY_JSON_KEY_DATA) and that one
+# takes precedence over Application Default Credentials. Without an explicit
+# policy the preflight fails closed: the ambient credential is reported as
+# an error, not as a warning.
 run_case "ambient-credentials-env" 1 "would take over the upload" \
   GOOGLE_APPLICATION_CREDENTIALS="$work_dir/ambient.json"
 
-# El modo warn sigue disponible para quien lo pida de forma explicita: ahi
-# la credencial ambiental se reporta pero no bloquea el upload.
+# The warn mode is still available for whoever asks for it explicitly: there
+# the ambient credential is reported but does not block the upload.
 run_case "ambient-credentials-warn" 0 "ambient Google credentials are present" \
   PLAY_AMBIENT_CREDENTIALS="warn" \
   GOOGLE_APPLICATION_CREDENTIALS="$work_dir/ambient.json"
@@ -612,13 +614,13 @@ echo '{}' > "$work_dir/fake-home/.config/gcloud/application_default_credentials.
 run_case "ambient-credentials-default-strict" 1 "would take over the upload" \
   HOME="$work_dir/fake-home" PLAY_KEYTOOL="$keytool_bin"
 
-# En modo estricto si bloquean: es una decision, no un error.
+# In strict mode they do block: it is a decision, not an error.
 run_case "ambient-credentials-strict" 1 "would take over the upload" \
   PLAY_AMBIENT_CREDENTIALS="strict" \
   GOOGLE_APPLICATION_CREDENTIALS="$work_dir/ambient.json"
 
-# La opcion heredada sigue mandando cuando la nueva no fue pedida de forma
-# explicita: un '1' bloquea y un '0' deja pasar con una advertencia.
+# The legacy option still rules when the new one was not requested
+# explicitly: a '1' blocks and a '0' lets it through with a warning.
 run_case "ambient-credentials-legacy-forbid" 1 "would take over the upload" \
   PLAY_FORBID_AMBIENT_CREDENTIALS="1" \
   GOOGLE_APPLICATION_CREDENTIALS="$work_dir/ambient.json"
@@ -630,24 +632,25 @@ run_case "ambient-credentials-legacy-allow" 0 "ambient Google credentials are pr
 run_case "ambient-credentials-legacy-invalid" 1 "PLAY_FORBID_AMBIENT_CREDENTIALS must be" \
   PLAY_FORBID_AMBIENT_CREDENTIALS="true"
 
-# Apagadas no se revisan.
+# Off means they are not checked.
 run_case "ambient-credentials-off" 0 "play-publish-preflight: OK" \
   PLAY_AMBIENT_CREDENTIALS="off" \
   GOOGLE_APPLICATION_CREDENTIALS="$work_dir/ambient.json"
 
-# La politica es una de tres: un valor mal escrito tiene que dar un error de
-# configuracion, no dejar la proteccion en un estado que nadie pidio.
+# The policy is one of three: a misspelled value has to give a configuration
+# error, not leave the protection in a state nobody asked for.
 run_case "invalid-ambient-policy" 1 "PLAY_AMBIENT_CREDENTIALS must be" \
   PLAY_AMBIENT_CREDENTIALS="true"
 
-# Igual para la verificacion contra la API de Play.
+# The same for the verification against the Play API.
 run_case "invalid-play-verification-policy" 1 "PLAY_VERIFY_WITH_PLAY must be" \
   PLAY_VERIFY_WITH_PLAY="maybe"
 
-# ---------------------------------------- verificacion contra la API de Play
-# Un servidor local que imita los dos endpoints de Google: el que cambia un
-# JWT por un token y el que devuelve los tracks de la app. Permite probar el
-# probe sin red y sin credenciales reales.
+# ---------------------------------------- verification against the Play API
+# A local server that imitates the two Google endpoints: the one that trades
+# a JWT for a token and the one that returns the tracks of the app. It makes
+# it possible to test the probe without network and without real
+# credentials.
 fake_play="$work_dir/fake_play.py"
 cat > "$fake_play" <<'PY'
 import json
@@ -688,8 +691,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self.reply(200, {"access_token": "fake-access-token", "expires_in": 3600})
             return
-        # POST applications/{pkg}/edits abre el edit del que se leen los
-        # tracks. Si la service account no ve la app, el fallo es aca.
+        # POST applications/{pkg}/edits opens the edit the tracks are read
+        # from. If the service account does not see the app, the failure is
+        # here.
         if path.endswith("/edits"):
             if MODE == "forbidden":
                 self.reply(403, {"error": {"message": "the caller does not have permission"}})
@@ -714,19 +718,19 @@ class Handler(BaseHTTPRequestHandler):
         if MODE == "not-found":
             self.reply(404, {"error": {"message": "the application was not found"}})
             return
-        # La API v3 no tiene GET applications/{pkg}/tracks: esa ruta responde
-        # 404 con una pagina HTML, no con JSON. Si el probe la usara, el
-        # preflight concluiria que la service account no ve la app cuando en
-        # realidad la ve.
+        # The v3 API has no GET applications/{pkg}/tracks: that route answers
+        # 404 with an HTML page, not JSON. If the probe used it, the preflight
+        # would conclude that the service account does not see the app when
+        # in reality it does.
         if path.endswith("/tracks") and "/edits/" not in path:
             self.reply_html(404, "<html><body>Error 404 (Not Found)</body></html>")
             return
         codes = "8300" if MODE == "published-8300" else "8200"
         if MODE in ("draft-8400", "halted-8400", "draft-8000"):
-            # Una release que Play no esta sirviendo a los usuarios: en draft
-            # todavia no se sirvio, en halted ya no se sirve. Sus versionCodes
-            # no son un piso publicado, pero Play ya los recibio y no
-            # reutiliza un versionCode.
+            # A release Play is not serving to users: in draft it was not
+            # served yet, in halted it is not served anymore. Their
+            # versionCodes are not a published floor, but Play already
+            # received them and does not reuse a versionCode.
             status = "halted" if MODE == "halted-8400" else "draft"
             reserved = "8000" if MODE == "draft-8000" else "8400"
             self.reply(200, {"tracks": [
@@ -776,19 +780,19 @@ stop_fake_play() {
 }
 
 if command -v openssl > /dev/null 2>&1 && start_fake_play ok; then
-  # El probe autentica y el preflight toma el estado real de la publicacion
-  # como piso: el versionCode 8200 esta vivo en Play, asi que un paquete con
-  # 8300 se publica, pero con la variable manual en 8200 no seria
-  # suficiente.
+  # The probe authenticates and the preflight takes the real state of the
+  # publication as the floor: the versionCode 8200 is live in Play, so a
+  # package with 8300 gets published, but with the manual variable at 8200
+  # it would not be enough.
   run_case "play-state-ok" 0 "live versionCode 8200" \
     PLAY_VERIFY_WITH_PLAY="required" \
     PLAY_TOKEN_URL="$fake_base/token" \
     PLAY_PLAY_API_URL="$fake_base/androidpublisher/v3/applications" \
     PLAY_MIN_VERSION_CODE="8000"
 
-  # El estado vivo de Play manda sobre la variable manual: si Play ya tiene
-  # 8300, un paquete con 8300 no se puede volver a publicar aunque la
-  # variable diga 8000.
+  # The live state of Play wins over the manual variable: if Play already has
+  # 8300, a package with 8300 cannot be published again even when the
+  # variable says 8000.
   stop_fake_play
   start_fake_play published-8300
   run_case "play-state-raises-the-floor" 1 "is not greater than the last published versionCode 8300" \
@@ -797,8 +801,8 @@ if command -v openssl > /dev/null 2>&1 && start_fake_play ok; then
     PLAY_PLAY_API_URL="$fake_base/androidpublisher/v3/applications" \
     PLAY_MIN_VERSION_CODE="8000"
 
-  # Una release que Play no esta sirviendo a los usuarios no es un piso
-  # publicado: su versionCode no aparece como el versionCode vivo de Play.
+  # A release Play is not serving to users is not a published floor: its
+  # versionCode does not show up as the live versionCode of Play.
   stop_fake_play
   start_fake_play draft-8000
   run_case "play-state-draft-is-not-live" 0 "live versionCode 8200" \
@@ -807,9 +811,10 @@ if command -v openssl > /dev/null 2>&1 && start_fake_play ok; then
     PLAY_PLAY_API_URL="$fake_base/androidpublisher/v3/applications" \
     PLAY_MIN_VERSION_CODE="8000"
 
-  # Un versionCode que Play ya recibio en una release en draft no se puede
-  # volver a usar, pero el motivo no es que este publicado: el mensaje tiene
-  # que decirlo, porque el piso publicado y el reservado son cosas distintas.
+  # A versionCode Play already received in a draft release cannot be used
+  # again, but the reason is not that it is published: the message has to
+  # say so, because the published floor and the reserved one are different
+  # things.
   stop_fake_play
   start_fake_play draft-8400
   run_case "play-state-draft-version-code-is-reserved" 1 "that Google Play already reserved in a release that is not published to users" \
@@ -818,8 +823,8 @@ if command -v openssl > /dev/null 2>&1 && start_fake_play ok; then
     PLAY_PLAY_API_URL="$fake_base/androidpublisher/v3/applications" \
     PLAY_MIN_VERSION_CODE="8000"
 
-  # Una release detenida (halted) tampoco se sirve a los usuarios: su
-  # versionCode tampoco es un piso publicado.
+  # A halted release is not served to users either: its versionCode is not a
+  # published floor either.
   stop_fake_play
   start_fake_play halted-8400
   run_case "play-state-halted-version-code-is-reserved" 1 "that Google Play already reserved in a release that is not published to users" \
@@ -828,8 +833,9 @@ if command -v openssl > /dev/null 2>&1 && start_fake_play ok; then
     PLAY_PLAY_API_URL="$fake_base/androidpublisher/v3/applications" \
     PLAY_MIN_VERSION_CODE="8000"
 
-  # La credencial tiene que autenticar: una cuenta deshabilitada o una clave
-  # que ya no es de esa cuenta falla en el preflight, no en la API de Play.
+  # The credential has to authenticate: a disabled account or a key that no
+  # longer belongs to that account fails in the preflight, not in the Play
+  # API.
   stop_fake_play
   start_fake_play invalid-grant
   run_case "play-auth-rejected" 1 "could not be verified against Google Play" \
@@ -837,7 +843,8 @@ if command -v openssl > /dev/null 2>&1 && start_fake_play ok; then
     PLAY_TOKEN_URL="$fake_base/token" \
     PLAY_PLAY_API_URL="$fake_base/androidpublisher/v3/applications"
 
-  # Autenticar no alcanza: la cuenta tiene que tener permiso sobre la app.
+  # Authenticating is not enough: the account has to have permission on the
+  # app.
   stop_fake_play
   start_fake_play forbidden
   run_case "play-access-denied" 1 "could not be verified against Google Play" \
@@ -845,8 +852,8 @@ if command -v openssl > /dev/null 2>&1 && start_fake_play ok; then
     PLAY_TOKEN_URL="$fake_base/token" \
     PLAY_PLAY_API_URL="$fake_base/androidpublisher/v3/applications"
 
-  # Una app que la cuenta no ve es un error de configuracion, no un
-  # permisos que se pueden pedir despues.
+  # An app the account does not see is a configuration error, not a
+  # permission that can be requested later.
   stop_fake_play
   start_fake_play not-found
   run_case "play-app-not-found" 1 "could not be verified against Google Play" \
@@ -860,11 +867,11 @@ else
 fi
 
 # ----------------------------------------------------------- python3
-# python3 es un requisito duro, no una dependencia opcional: sin el, el
-# preflight tiene que decirselo, no fallar con un error raro mas adelante.
+# python3 is a hard requirement, not an optional dependency: without it the
+# preflight has to say so, not fail with a weird error later on.
 #
-# El PATH conserva bash y las coreutils habituales pero no python3, para que
-# el script pueda correr y reportar el requisito que falta.
+# The PATH keeps bash and the usual coreutils but not python3, so that the
+# script can run and report the missing requirement.
 mkdir -p "$work_dir/no-python3"
 for tool in bash grep sed tr head cat env; do
   tool_path=$(command -v "$tool") || continue
@@ -872,54 +879,53 @@ for tool in bash grep sed tr head cat env; do
 done
 run_case "missing-python3" 1 "python3 is required" PATH="$work_dir/no-python3"
 
-# -------------------------------------------------------- anotaciones
-# En CI el fallo tiene que salir como anotacion del run, no solo como log
-# del paso: un error que solo existe en el log se pierde de vista.
+# -------------------------------------------------------- annotations
+# In CI the failure has to surface as a run annotation, not only as a step
+# log: an error that only exists in the log is easy to miss.
 run_case "github-annotation" 1 "::error::" GITHUB_ACTIONS="true" PLAY_TAG="v0.83.0-rc.1"
 
 # ------------------------------------------------------------- scopes
-# El scope 'credentials' valida solo la credencial: la parte de tag, version
-# y bundle ya se valido en el preflight completo.
+# The 'credentials' scope validates only the credential: the tag, version
+# and bundle part was already validated in the full preflight.
 run_case "credentials-scope-ok" 0 "play-publish-preflight: OK" \
   PLAY_PREFLIGHT_SCOPE="credentials" PLAY_TAG=""
 
-# Con una identidad que no coincide, el scope de credenciales tambien falla.
+# With a mismatching identity the credentials scope fails too.
 run_case "credentials-scope-identity-mismatch" 1 "but the expected one is" \
   PLAY_PREFLIGHT_SCOPE="credentials" \
   PLAY_EXPECTED_CLIENT_EMAIL="someone-else@oneSpend.iam.gserviceaccount.com"
 
-# Un scope desconocido es un error de wiring, no algo que se ignore en
-# silencio.
+# An unknown scope is a wiring error, not something to ignore silently.
 run_case "invalid-scope" 1 "PLAY_PREFLIGHT_SCOPE must be" \
   PLAY_PREFLIGHT_SCOPE="whatever"
 
-# El scope 'bundle' valida el artefacto y no la credencial: existe para
-# ejercitar el camino de release (build nativo, firma, preflight) en cada
-# pull request, sin una tag de release y sin una credencial de Play en el
-# repositorio.
+# The 'bundle' scope validates the artifact and not the credential: it
+# exists to exercise the release path (native build, signing, preflight) on
+# every pull request, without a release tag and without a Play credential in
+# the repository.
 run_case "bundle-scope-ok" 0 "play-publish-preflight: OK" \
   PLAY_PREFLIGHT_SCOPE="bundle" \
   PLAY_SERVICE_ACCOUNT_JSON="" \
   PLAY_EXPECTED_CLIENT_EMAIL="" \
   PLAY_VERIFY_WITH_PLAY="off"
 
-# El scope 'bundle' sigue validando el bundle: sin la firma esperada, el
-# artefacto se rechaza igual.
+# The 'bundle' scope still validates the bundle: without the expected
+# signature the artifact is rejected anyway.
 run_case "bundle-scope-checks-the-signature" 1 "is signed with" \
   PLAY_PREFLIGHT_SCOPE="bundle" \
   PLAY_SERVICE_ACCOUNT_JSON="" \
   PLAY_EXPECTED_CLIENT_EMAIL="" \
   PLAY_EXPECTED_CERT_SHA1="AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99"
 
-# El scope 'bundle' no autentica contra la API de Play: la credencial no
-# esta, y en este scope no hace falta.
+# The 'bundle' scope does not authenticate against the Play API: the
+# credential is not there, and this scope does not need it.
 run_case "bundle-scope-rejects-the-play-api" 1 "does not authenticate against the Play API" \
   PLAY_PREFLIGHT_SCOPE="bundle" \
   PLAY_SERVICE_ACCOUNT_JSON="" \
   PLAY_EXPECTED_CLIENT_EMAIL="" \
   PLAY_VERIFY_WITH_PLAY="required"
 
-# El scope 'bundle' no imprime una identidad de cuenta: no leyo ninguna.
+# The 'bundle' scope does not print an account identity: it read none.
 bundle_package="$work_dir/package-bundle-without-identity.json"
 make_package_json "$bundle_package" "0.83.0" "8300"
 bundle_output=$(env \
@@ -971,8 +977,8 @@ job_block() {
   ' "$workflow_file"
 }
 
-# El bloque de un step: desde su "- name:" hasta el "- name:" siguiente,
-# dentro del job que lo contiene: un step repetido en otro job no cuenta.
+# The block of a step: from its "- name:" to the next "- name:", inside the
+# job that contains it: a step repeated in another job does not count.
 step_block() {
   local job="$1" step="$2"
   job_block "$job" | awk -v step="$step" '
@@ -1026,9 +1032,9 @@ else
   mapping_case "wiring-identity" "PLAY_EXPECTED_CLIENT_EMAIL: \${{ vars.PLAY_EXPECTED_CLIENT_EMAIL }}"
   mapping_case "wiring-min-version" "PLAY_MIN_VERSION_CODE:"
 
-  # El job que construye y valida el bundle en cada pull request usa el scope
-  # 'bundle' y apaga la verificacion contra la API: la credencial no se
-  # prueba ahi, se prueba en el scope 'credentials'.
+  # The job that builds and validates the bundle on every pull request uses
+  # the 'bundle' scope and turns the API verification off: the credential is
+  # not tested there, it is tested in the 'credentials' scope.
   bundle_block="$(job_block android_play_bundle)"
   if [ -z "$bundle_block" ]; then
     echo "FAIL wiring-bundle-job: the workflow has no android_play_bundle job"
@@ -1052,9 +1058,9 @@ else
     bundle_mapping_case "wiring-bundle-signs" "CI_KEYSTORE_BASE64"
     bundle_mapping_case "wiring-bundle-cert-ci" "PLAY_EXPECTED_CERT_SHA1: \${{ vars.PLAY_CI_KEY_SHA1 }}"
 
-    # La upload key de Play NO puede estar disponible en este job: el job
-    # corre en cada pull request y ahi el codigo es el del pull request, asi
-    # que la upload key no puede estar mapeada aca.
+    # The Play upload key must NOT be available in this job: the job runs on
+    # every pull request and there the code is the one of the pull request,
+    # so the upload key cannot be mapped here.
     if grep -qE "PLAY_KEYSTORE_BASE64|PLAY_KEYSTORE_PASSWORD|PLAY_UPLOAD_KEY_SHA" <<<"$bundle_block"; then
       echo "FAIL wiring-bundle-without-upload-key: the android_play_bundle job maps the Play upload key"
       failed=$((failed + 1))
@@ -1063,10 +1069,10 @@ else
       passed=$((passed + 1))
     fi
 
-    # La credencial no hace falta para validar el bundle: si este job
-    # empieza a exigirla, el chequeo vuelve a depender de un secret que no
-    # existe y el pull request queda rojo por una razon que no es del
-    # artefacto.
+    # The credential is not needed to validate the bundle: if this job starts
+    # requiring it, the check goes back to depending on a secret that does
+    # not exist and the pull request goes red for a reason that is not about
+    # the artifact.
     if grep -q "PLAY_SERVICE_ACCOUNT_JSON" <<<"$bundle_block"; then
       echo "FAIL wiring-bundle-without-credentials: the android_play_bundle job maps the Play service account"
       failed=$((failed + 1))
@@ -1075,8 +1081,9 @@ else
       passed=$((passed + 1))
     fi
 
-    # Este job no publica: un job que sube a Play sin la aprobacion del
-    # environment 'production' seria una puerta trasera a la publicacion.
+    # This job does not publish: a job that uploads to Play without the
+    # approval of the 'production' environment would be a backdoor to
+    # publishing.
     if grep -q "fastlane supply" <<<"$bundle_block"; then
       echo "FAIL wiring-bundle-does-not-publish: the android_play_bundle job uploads to Play"
       failed=$((failed + 1))
@@ -1085,8 +1092,8 @@ else
       passed=$((passed + 1))
     fi
 
-    # Este job no pide la aprobacion del environment de produccion: su
-    # unico trabajo es construir y validar el artefacto.
+    # This job does not ask for the approval of the production environment:
+    # its only job is to build and validate the artifact.
     if grep -q "environment: production" <<<"$bundle_block"; then
       echo "FAIL wiring-bundle-without-production-environment: the android_play_bundle job requires the production approval"
       failed=$((failed + 1))
@@ -1095,10 +1102,10 @@ else
       passed=$((passed + 1))
     fi
 
-    # El artifact que consume la validacion manual lo produce este job. El
-    # nombre tiene que llevar el run_id y el path tiene que ser el del AAB
-    # firmado: sin este chequeo, un cambio en cualquiera de los dos
-    # extremos rompe la validacion manual en silencio.
+    # The artifact consumed by the manual validation is produced by this job.
+    # The name has to carry the run_id and the path has to be the one of the
+    # signed AAB: without this check, a change on either end breaks the
+    # manual validation silently.
     upload_step="$(step_block android_play_bundle 'Upload the signed bundle for the manual validation')"
     if [ -z "$upload_step" ]; then
       echo "FAIL wiring-bundle-uploads-the-artifact: the android_play_bundle job has no upload step for the signed bundle"
@@ -1118,8 +1125,8 @@ else
       bundle_upload_case "wiring-bundle-uploads-the-artifact" "play-aab-\${{ github.run_id }}"
       bundle_upload_case "wiring-bundle-uploads-the-aab" "front/android/app/build/outputs/bundle/release/app-release.aab"
 
-      # El artifact solo se sube en la corrida manual: en un pull request no
-      # hay quien lo consuma.
+      # The artifact is only uploaded in the manual run: on a pull request
+      # there is nobody to consume it.
       if grep -qF "github.event_name == 'workflow_dispatch'" <<<"$upload_step"; then
         echo "ok   wiring-bundle-uploads-on-manual"
         passed=$((passed + 1))
@@ -1130,10 +1137,11 @@ else
     fi
   fi
 
-  # El job de validacion manual es el UNICO que junta la credencial de Play
-  # con el camino de upload. Corre solo por dispatch manual, no pide la
-  # aprobacion de 'production' y no crea un release: sube el bundle para que
-  # Play lo valide (`--validate_only`), sin `--track` ni `--release_status`.
+  # The manual validation job is the ONLY one that joins the Play credential
+  # with the upload path. It runs only by manual dispatch, it does not ask
+  # for the 'production' approval and it does not create a release: it
+  # uploads the bundle for Play to validate it (`--validate_only`), without
+  # `--track` nor `--release_status`.
   validate_block="$(job_block android_play_validate)"
   if [ -z "$validate_block" ]; then
     echo "FAIL wiring-validate-job: the workflow has no android_play_validate job"
@@ -1141,8 +1149,9 @@ else
   else
     validate_mapping_case() {
       local name="$1" expected="$2"
-      # '--' separa las opciones de grep del patron: un valor esperado que
-      # empieza con '--' (un flag de fastlane, por ejemplo) no es una opcion.
+      # '--' separates the grep options from the pattern: an expected value
+      # that starts with '--' (a fastlane flag, for example) is not an
+      # option.
       if ! grep -qF -- "$expected" <<<"$validate_block"; then
         echo "FAIL $name: the android_play_validate job does not map $expected"
         failed=$((failed + 1))
@@ -1158,13 +1167,13 @@ else
     validate_mapping_case "wiring-validate-manual" "github.event_name == 'workflow_dispatch'"
     validate_mapping_case "wiring-validate-identity" "PLAY_EXPECTED_CLIENT_EMAIL: \${{ vars.PLAY_EXPECTED_CLIENT_EMAIL }}"
 
-    # El artifact que este job baja tiene que ser el mismo que sube el job
-    # que construye el bundle: el nombre compartido es el contrato entre los
-    # dos jobs.
+    # The artifact this job downloads has to be the same one the job that
+    # builds the bundle uploads: the shared name is the contract between the
+    # two jobs.
     validate_mapping_case "wiring-validate-downloads-the-artifact" "play-aab-\${{ github.run_id }}"
 
-    # No publica: un release en un track desde la validacion seria una puerta
-    # trasera a la publicacion, sin la aprobacion de 'production'.
+    # It does not publish: a release in a track from the validation would be
+    # a backdoor to publishing, without the 'production' approval.
     if grep -qE '^[[:space:]]+--(track|release_status)' <<<"$validate_block"; then
       echo "FAIL wiring-validate-no-release: the android_play_validate job creates a release"
       failed=$((failed + 1))
@@ -1173,13 +1182,14 @@ else
       passed=$((passed + 1))
     fi
 
-    # La validacion pide la MISMA aprobacion que el job que publica. La
-    # credencial de Play es un secret del environment 'production', no del
-    # repositorio: un job que no declara ese environment no la ve, y la
-    # aprobacion humana con su branch policy son la frontera server-side.
+    # The validation asks for the SAME approval as the job that publishes.
+    # The Play credential is a secret of the 'production' environment, not of
+    # the repository: a job that does not declare that environment does not
+    # see it, and the human approval with its branch policy is the
+    # server-side boundary.
     #
-    # El match va anclado a la clave real del job: un comentario que mencione
-    # el environment no cuenta como la proteccion.
+    # The match is anchored to the real job key: a comment that mentions the
+    # environment does not count as the protection.
     if grep -qE '^[[:space:]]*environment: production[[:space:]]*$' <<<"$validate_block"; then
       echo "ok   wiring-validate-with-production-environment"
       passed=$((passed + 1))
@@ -1189,13 +1199,13 @@ else
     fi
   fi
 
-  # La credencial de Play no puede quedar disponible para el workflow
-  # completo de una ref arbitraria. Mientras fue un secret del repositorio,
-  # cualquier job de cualquier ref la veia; como secret del environment
-  # 'production' solo la ven los jobs que declaran ese environment, y solo
-  # despues de la aprobacion humana. Este chequeo es el que impide que
-  # vuelva a colarse en un job sin environment.
-  # La upload key se rigue con la misma regla que la credencial.
+  # The Play credential must not stay available to the whole workflow of an
+  # arbitrary ref. While it was a repository secret, any job of any ref saw
+  # it; as a secret of the 'production' environment only the jobs that
+  # declare that environment see it, and only after the human approval. This
+  # check is the one that prevents it from slipping back into a job without
+  # the environment.
+  # The upload key follows the same rule as the credential.
   credential_jobs="$(awk '
     /^  [a-zA-Z0-9_-]+:$/ {
       if (name != "" && has_credential && !has_env) print name
@@ -1221,9 +1231,9 @@ else
     passed=$((passed + 1))
   fi
 
-  # Una validacion manual de Play no toca el servidor ni la web: los
-  # rollbacks no tienen que correr en esa corrida. El guard se introduced con
-  # el job de validacion y sin un chequeo puede caerse en silencio.
+  # A manual Play validation does not touch the server nor the web: the
+  # rollbacks must not run in that run. The guard was introduced with the
+  # validation job and without a check it can fall silently.
   for rollback_job in rollback_backend rollback_frontend; do
     rollback_block="$(job_block "$rollback_job")"
     if [ -z "$rollback_block" ]; then
@@ -1238,9 +1248,9 @@ else
     fi
   done
 
-  # La documentacion no puede congelar el estado de la publicacion: un
-  # versionCode escrito como si fuera el de hoy queda viejo en el primer
-  # release y no hay quien lo note.
+  # The documentation must not freeze the state of the publication: a
+  # versionCode written as if it were the current one goes stale on the
+  # first release and nobody notices.
   android_doc="$script_dir/../../front/ANDROID.md"
   if [ -f "$android_doc" ] && grep -q 'current .versionCode. (' "$android_doc"; then
     echo "FAIL docs-no-frozen-version-code: front/ANDROID.md states a fixed versionCode as the current one"
@@ -1316,13 +1326,14 @@ else
   # credential is only parsed, never authenticated.
   mapping_case "wiring-verify-with-play" "PLAY_VERIFY_WITH_PLAY: required"
 
-  # La app que se publica es nombrada en una variable, para que el preflight
-  # y el upload no hablen de apps distintas.
+  # The app that is published is named in a variable, so that the preflight
+  # and the upload do not talk about different apps.
   mapping_case "wiring-package-name" "PLAY_PACKAGE_NAME: \${{ vars.PLAY_PACKAGE_NAME || 'com.dowardev.onespend' }}"
 
-  # El paso que revalida la credencial tiene que consultar la misma app que
-  # se publica: si el paso va con el paquete por defecto y el upload va con
-  # el configurado, se verifica una app y se publica en otra.
+  # The step that revalidates the credential has to query the same app that
+  # is published: if the step goes with the default package and the upload
+  # goes with the configured one, one app is verified and another one is
+  # published.
   credential_step_block="$(step_block android_play_publish "Verify the upload credential")"
   if [ -z "$credential_step_block" ]; then
     echo "FAIL wiring-credential-step-package-name: the workflow has no step named 'Verify the upload credential'"
@@ -1348,13 +1359,13 @@ else
     fi
   fi
 
-  # Un step de GitHub Action no puede tener 'uses' y 'run' a la vez: el
-  # schema del workflow lo rechaza y el workflow entero deja de correr
-  # (el run falla en 0 segundos, sin log). Se revisa el archivo completo,
-  # no solo este job.
+  # A GitHub Action step cannot have 'uses' and 'run' at the same time: the
+  # workflow schema rejects it and the whole workflow stops running (the run
+  # fails in 0 seconds, without log). The whole file is reviewed, not only
+  # this job.
   #
-  # La revision es textual a proposito: no depende de PyYAML, que no esta
-  # garantizado en el runner de CI.
+  # The review is textual on purpose: it does not depend on PyYAML, which is
+  # not guaranteed in the CI runner.
   mixed_steps=$(awk '
     function spaces(count,   result, i) {
       result = ""
@@ -1420,9 +1431,9 @@ else
     passed=$((passed + 1))
   fi
 
-  # El preflight tampoco lleva su propia copia: lee el patron de
-  # release-tag.sh, asi que las dos copias no pueden separarse. Del
-  # historial de Play lee el patron de las tags estables.
+  # The preflight does not carry its own copy either: it reads the pattern
+  # from release-tag.sh, so the two copies cannot drift apart. From the Play
+  # history it reads the pattern of the stable tags.
   if grep -q "stable_version_pattern" "$script_dir/release-tag.sh" && \
     grep -q "stable_version_pattern" "$script_dir/play-publish-preflight.sh"; then
     echo "ok   wiring-preflight-shared-tag-grammar"
@@ -1449,11 +1460,10 @@ else
   fi
 fi
 
-# Una tag desde una rama sirve para probar la publicacion en Google Play sin
-# mover el servidor ni la web. Los despliegues a produccion solo pueden
-# correr cuando el commit tagueado ya esta integrado en la rama por
-# defecto: si no, una tag de prueba lleva el server a un estado sin
-# integrar.
+# A tag from a branch serves to test the publication on Google Play without
+# moving the server nor the web. The production deploys can only run when
+# the tagged commit is already integrated in the default branch: otherwise a
+# test tag takes the server to a state that is not integrated.
 deploys_gate_ok=1
 for deploy_job in backend_deploy frontend_deploy; do
   deploy_block="$(job_block "$deploy_job")"
@@ -1468,8 +1478,8 @@ if [ "$deploys_gate_ok" -eq 1 ]; then
   passed=$((passed + 1))
 fi
 
-# El gate es solo para los despliegues: la publicacion en Play tiene que
-# poder correr desde una rama, que es justo el caso que el gate habilita.
+# The gate is only for the deploys: the publication on Play has to be able
+# to run from a branch, which is exactly the case the gate enables.
 publish_block="$(job_block android_play_publish)"
 if grep -qF "on_main" <<<"$publish_block"; then
   echo "FAIL wiring-play-publish-not-gated-by-on-main: android_play_publish is gated by the integration of the release"
@@ -1479,8 +1489,8 @@ else
   passed=$((passed + 1))
 fi
 
-# El gate tiene que existir de verdad: el release_gate tiene que exponer el
-# output y el paso que lo calcula.
+# The gate has to exist for real: the release_gate has to expose the output
+# and the step that computes it.
 release_gate_block="$(job_block release_gate)"
 if ! grep -qF "on_main: \${{ steps.on_main.outputs.on_main }}" <<<"$release_gate_block"; then
   echo "FAIL wiring-release-gate-computes-on-main: the release_gate job has no on_main output"
@@ -1495,10 +1505,11 @@ fi
 
 # ----------------------------------------------------------- release notes
 #
-# Las release notes se suben con el binario, en el mismo edit de Play: una
-# release ya publicada descarta las notas que se le agregan despues. El
-# script arma el metadata path que recibe `fastlane supply`: el changelog
-# del versionCode que se publica, con los locales que Play acepta.
+# The release notes are uploaded with the binary, in the same Play edit: a
+# release that is already published discards the notes that are added
+# later. The script builds the metadata path that receives `fastlane
+# supply`: the changelog of the versionCode that is published, with the
+# locales that Play accepts.
 
 notes_script="$script_dir/play-release-notes.sh"
 notes_source="$work_dir/metadata/android"
@@ -1517,7 +1528,7 @@ if ! notes_destination="$(bash "$notes_script" 8300 "$notes_source" 2> "$work_di
 fi
 
 if [ "$notes_ok" -eq 1 ]; then
-  # El locale que Play acepta es `es-ES`, no el `es` del repositorio.
+  # The locale Play accepts is `es-ES`, not the `es` of the repository.
   for expected in "en-US/changelogs/8300.txt" "es-ES/changelogs/8300.txt"; do
     if [ ! -f "$notes_destination/$expected" ]; then
       echo "FAIL notes-prepare-play-locales: $expected is missing from the prepared metadata path"
@@ -1526,22 +1537,22 @@ if [ "$notes_ok" -eq 1 ]; then
     fi
   done
 
-  # El locale del repositorio no puede viajar a Play.
+  # The locale of the repository must not travel to Play.
   if [ -d "$notes_destination/es" ]; then
     echo "FAIL notes-prepare-drops-the-repository-locale: the prepared metadata path keeps the es locale"
     failed=$((failed + 1))
     notes_ok=0
   fi
 
-  # Solo viaja el changelog de la version que se publica: los historicos ya
-  # consumieron su versionCode.
+  # Only the changelog of the version that is published travels: the
+  # historical ones already consumed their versionCode.
   if [ -f "$notes_destination/en-US/changelogs/8200.txt" ]; then
     echo "FAIL notes-prepare-only-the-published-version: the prepared metadata path carries a historical changelog"
     failed=$((failed + 1))
     notes_ok=0
   fi
 
-  # El texto de las notas es el del repositorio, sin recortes.
+  # The text of the notes is the one of the repository, without cuts.
   if ! grep -q "English notes" "$notes_destination/en-US/changelogs/8300.txt" 2> /dev/null; then
     echo "FAIL notes-prepare-keeps-the-text: the English notes were not copied as they are"
     failed=$((failed + 1))
@@ -1553,7 +1564,8 @@ if [ "$notes_ok" -eq 1 ]; then
     notes_ok=0
   fi
 
-  # El script escribe en un directorio propio: el source nunca es el destino.
+  # The script writes in its own directory: the source is never the
+  # destination.
   if [ "$notes_destination" = "$notes_source" ]; then
     echo "FAIL notes-prepare-owns-the-destination: the prepared metadata path is the source directory"
     failed=$((failed + 1))
@@ -1566,8 +1578,8 @@ if [ "$notes_ok" -eq 1 ]; then
   passed=$((passed + 1))
 fi
 
-# Sin notas de la version que se publica, el job no puede seguir: la
-# release se publicaria sin release notes otra vez.
+# Without the notes of the version that is published, the job cannot
+# continue: the release would be published without release notes again.
 if bash "$notes_script" 8400 "$notes_source" > "$work_dir/notes-missing.log" 2>&1; then
   echo "FAIL notes-prepare-requires-notes: the script accepted a versionCode without notes"
   failed=$((failed + 1))
@@ -1576,7 +1588,7 @@ else
   passed=$((passed + 1))
 fi
 
-# Un versionCode que no es un entero no puede nombrar un changelog.
+# A versionCode that is not an integer cannot name a changelog.
 if bash "$notes_script" "not-a-number" "$notes_source" > "$work_dir/notes-invalid.log" 2>&1; then
   echo "FAIL notes-prepare-rejects-invalid-version-code: the script accepted a non integer versionCode"
   failed=$((failed + 1))
@@ -1585,8 +1597,8 @@ else
   passed=$((passed + 1))
 fi
 
-# Un set parcial de locales publicaria la release con notas incompletas: el
-# script falla en vez de publicar la mitad.
+# A partial set of locales would publish the release with incomplete notes:
+# the script fails instead of publishing half of them.
 partial_source="$work_dir/metadata-partial/android"
 mkdir -p "$partial_source/en-US/changelogs"
 printf 'v0.83.0\nEnglish notes\n' > "$partial_source/en-US/changelogs/8300.txt"
@@ -1598,7 +1610,7 @@ else
   passed=$((passed + 1))
 fi
 
-# Un fallo del script no puede borrar las notas del repositorio.
+# A failure of the script must not delete the notes of the repository.
 if [ ! -f "$notes_source/es/changelogs/8300.txt" ] || [ ! -f "$notes_source/en-US/changelogs/8300.txt" ]; then
   echo "FAIL notes-prepare-keeps-the-source: a failed run removed the source release notes"
   failed=$((failed + 1))
@@ -1607,7 +1619,8 @@ else
   passed=$((passed + 1))
 fi
 
-# El upload tiene que usar el metadata path armado y no saltarse las notas.
+# The upload has to use the prepared metadata path and must not skip the
+# notes.
 publish_block="$(job_block android_play_publish)"
 if grep -qF -- "--skip_upload_changelogs" <<<"$publish_block"; then
   echo "FAIL wiring-publish-uploads-release-notes: android_play_publish skips the release notes"
@@ -1633,7 +1646,8 @@ else
   passed=$((passed + 1))
 fi
 
-# El upload tiene que usar el directorio quePreparó el script, no uno fijo.
+# The upload has to use the directory that the script prepared, not a fixed
+# one.
 if ! grep -qF "steps.play_notes.outputs.notes_root" <<<"$publish_block"; then
   echo "FAIL wiring-publish-uses-the-prepared-directory: android_play_publish does not use the prepared metadata path"
   failed=$((failed + 1))

@@ -1,89 +1,95 @@
 #!/usr/bin/env bash
-# Preflight para publicar el AAB en Google Play.
+# Preflight for publishing the AAB to Google Play.
 #
-# Corre antes de subir y valida las cosas que pueden fallar tarde y con un
-# error criptico de la API de Play:
+# It runs before the upload and validates the things that can fail late and
+# with a cryptic error from the Play API:
 #
-#   1. La tag es una release exacta (vX.Y.Z), sin sufijo de prerelease.
-#   2. La version de la app coincide con la tag, y su versionCode es
-#      estrictamente mayor al ultimo publicado. El piso publicado no es solo
-#      la variable manual: tambien se deduce del historial de releases del
-#      repositorio, asi que una variable que quedo vieja no deja pasar un
-#      versionCode repetido.
-#   3. El bundle existe, esta firmado con el certificado esperado (la upload
-#      key registrada en Play Console) y su manifest declara el mismo
-#      versionCode que el package.json: se verifica el artefacto que se sube,
-#      no solo el manifiesto del repositorio.
-#   4. Las credenciales del service account estan presentes, son JSON valido,
-#      pertenecen a la cuenta documentada y su clave privada es usable.
+#   1. The tag is an exact release (vX.Y.Z), with no prerelease suffix.
+#   2. The app version matches the tag, and its versionCode is strictly
+#      greater than the last published one. The published floor is not only
+#      the manual variable: it is also derived from the release history of
+#      the repository, so a stale variable cannot let a repeated versionCode
+#      through.
+#   3. The bundle exists, is signed with the expected certificate (the
+#      upload key registered in Play Console) and its manifest declares the
+#      same versionCode as the package.json: the artifact that gets uploaded
+#      is verified, not only the manifest in the repository.
+#   4. The service account credentials are present, are valid JSON, belong to
+#      the documented account and its private key is usable.
 #
-# Cada fallo dice que esta mal y por que, con codigo de salida 1. En CI el
-# fallo sale tambien como anotacion (::error::), para que se vea en el run
-# y no solo en el log del paso.
+# Every failure says what is wrong and why, with exit code 1. In CI the
+# failure also surfaces as an annotation (::error::), so it is visible in the
+# run and not only in the step log.
 #
-# Variables de entorno (pensadas para CI y local):
-#   PLAY_TAG                    tag de release, ej. v0.83.0 (obligatorio)
-#   PLAY_PACKAGE_JSON           package.json de front (default front/package.json)
-#   PLAY_PACKAGE_JSON_REL       path del package.json dentro del repositorio
-#                               (default front/package.json): es el que se lee
-#                               en cada tag para deducir el historial publicado
-#   PLAY_REPO_ROOT              repositorio del que se lee el historial de
-#                               releases (default: la raiz de este repositorio)
-#   PLAY_MIN_VERSION_CODE       versionCode minimo aceptable (obligatorio, sin default:
-#                               un valor vacio es un error, nunca 0)
-#   PLAY_AAB_PATH               bundle a verificar
-#   PLAY_EXPECTED_CERT_SHA1     SHA-1 del firmante esperado (obligatorio)
-#   PLAY_EXPECTED_CERT_SHA256   SHA-256 del firmante esperado (opcional)
-#   PLAY_SERVICE_ACCOUNT_JSON   contenido del service account JSON (obligatorio)
-#   PLAY_EXPECTED_CLIENT_EMAIL  client_email del service account autorizado
-#                               (obligatorio: ata la credencial a la identidad
-#                               documentada y descarta una cuenta ajena)
-#   PLAY_KEYTOOL                binario keytool (default keytool)
-#   PLAY_OPENSSL                binario openssl (default openssl)
+# Environment variables (meant for CI and local use):
+#   PLAY_TAG                    release tag, e.g. v0.83.0 (required)
+#   PLAY_PACKAGE_JSON           front package.json (default front/package.json)
+#   PLAY_PACKAGE_JSON_REL       path of the package.json inside the repository
+#                               (default front/package.json): this is the one
+#                               read in every tag to derive the published
+#                               history
+#   PLAY_REPO_ROOT              repository the release history is read from
+#                               (default: the root of this repository)
+#   PLAY_MIN_VERSION_CODE       minimum acceptable versionCode (required, no
+#                               default: an empty value is an error, never 0)
+#   PLAY_AAB_PATH               bundle to verify
+#   PLAY_EXPECTED_CERT_SHA1     SHA-1 of the expected signer (required)
+#   PLAY_EXPECTED_CERT_SHA256   SHA-256 of the expected signer (optional)
+#   PLAY_SERVICE_ACCOUNT_JSON   content of the service account JSON (required)
+#   PLAY_EXPECTED_CLIENT_EMAIL  client_email of the service account allowed to
+#                               publish (required: ties the credential to the
+#                               documented identity and discards a foreign
+#                               account)
+#   PLAY_KEYTOOL                keytool binary (default keytool)
+#   PLAY_OPENSSL                openssl binary (default openssl)
 #   PLAY_VERIFY_WITH_PLAY       required (default) | off
-#                               'required' autentica la credencial contra la
-#                               API de Google Play antes de publicar: firma un
-#                               JWT, lo cambia por un token y lee los tracks de
-#                               la app. Asi una cuenta deshabilitada, una clave
-#                               que ya no es de esa cuenta o una cuenta sin
-#                               permiso sobre la app fallan en segundos, no
-#                               despues del build completo.
-#                               'off' se saltea la verificacion (solo para
-#                               correr el preflight sin red).
-#   PLAY_PACKAGE_NAME           id de la app en Play (default
-#                               com.dowardev.onespend): es la app que se
-#                               consulta y contra la que se valida el bundle
-#   PLAY_TOKEN_URL              endpoint de tokens de Google
-#   PLAY_PLAY_API_URL           endpoint de androidpublisher
-#   PLAY_NETWORK_TIMEOUT        segundos de timeout de red (default 30)
+#                               'required' authenticates the credential
+#                               against the Google Play API before publishing:
+#                               it signs a JWT, exchanges it for a token and
+#                               reads the tracks of the app. That way a
+#                               disabled account, a key that no longer belongs
+#                               to that account or an account without
+#                               permission on the app fail in seconds, not
+#                               after the whole build.
+#                               'off' skips the verification (only for
+#                               running the preflight without network).
+#   PLAY_PACKAGE_NAME           app id in Play (default
+#                               com.dowardev.onespend): it is the app that is
+#                               queried and the one the bundle is validated
+#                               against
+#   PLAY_TOKEN_URL              Google token endpoint
+#   PLAY_PLAY_API_URL           androidpublisher endpoint
+#   PLAY_NETWORK_TIMEOUT        network timeout in seconds (default 30)
 #   PLAY_PREFLIGHT_SCOPE        full (default) | credentials | bundle
-#                               'credentials' valida solo la credencial y la
-#                               identidad: sirve para revalidar la variable
-#                               exacta que fastlane va a consumir, sin repetir
-#                               la parte de tag, version y bundle.
-#                               'bundle' valida el artefacto (la firma, el
-#                               versionCode, la version y el package del AAB)
-#                               y no la credencial: existe para ejercitar el
-#                               camino de release en cada pull request, sin
-#                               una tag y sin una credencial de Play en el
-#                               repositorio. En este scope la verificacion
-#                               contra la API de Play va apagada.
+#                               'credentials' validates only the credential
+#                               and the identity: it serves to revalidate the
+#                               exact variable fastlane will consume, without
+#                               repeating the tag, version and bundle part.
+#                               'bundle' validates the artifact (the
+#                               signature, the versionCode, the version and
+#                               the package of the AAB) and not the
+#                               credential: it exists to exercise the release
+#                               path on every pull request, without a tag and
+#                               without a Play credential in the repository.
+#                               In this scope the verification against the
+#                               Play API is off.
 #   PLAY_AMBIENT_CREDENTIALS    strict (default) | warn | off
-#                               'strict' falla si hay alguna credencial
-#                               ambiental de Google: es el comportamiento por
-#                               defecto, porque una credencial ambiental
-#                               detectada y no bloqueada es una credencial que
-#                               puede tomar el upload.
-#                               'warn' reporta las que encuentra y sigue: el
-#                               upload siempre recibe una credencial explicita
-#                               (SUPPLY_JSON_KEY_DATA), que tiene precedencia
-#                               sobre Application Default Credentials.
-#                               'off' no las revisa.
+#                               'strict' fails when any ambient Google
+#                               credential is present: it is the default
+#                               behaviour, because an ambient credential that
+#                               is detected and not blocked is a credential
+#                               that can take over the upload.
+#                               'warn' reports the ones it finds and
+#                               continues: the upload always receives an
+#                               explicit credential (SUPPLY_JSON_KEY_DATA),
+#                               which takes precedence over Application
+#                               Default Credentials.
+#                               'off' does not check them.
 #   PLAY_FORBID_AMBIENT_CREDENTIALS    1 | 0
-#                               Opcion heredada: '1' equivale a 'strict' y
-#                               '0' a 'warn'. Solo se aplica si
-#                               PLAY_AMBIENT_CREDENTIALS no fue pedida de
-#                               forma explicita.
+#                               Legacy option: '1' is equivalent to 'strict'
+#                               and '0' to 'warn'. It only applies when
+#                               PLAY_AMBIENT_CREDENTIALS was not requested
+#                               explicitly.
 
 set -uo pipefail
 
@@ -106,9 +112,9 @@ PLAY_KEYTOOL="${PLAY_KEYTOOL:-keytool}"
 PLAY_OPENSSL="${PLAY_OPENSSL:-openssl}"
 PLAY_PREFLIGHT_SCOPE="${PLAY_PREFLIGHT_SCOPE:-full}"
 PLAY_AMBIENT_CREDENTIALS="${PLAY_AMBIENT_CREDENTIALS:-}"
-# La opcion heredada sigue siendo aceptada: quien la usaba para bloquear las
-# credenciales ambientales no puede perder ese bloqueo por un cambio de
-# nombre. Solo manda si la politica nueva no fue pedida de forma explicita.
+# The legacy option is still accepted: whoever used it to block ambient
+# credentials cannot lose that block because of a rename. It only applies
+# when the new policy was not requested explicitly.
 if [ -z "$PLAY_AMBIENT_CREDENTIALS" ] && [ -n "${PLAY_FORBID_AMBIENT_CREDENTIALS:-}" ]; then
   case "$PLAY_FORBID_AMBIENT_CREDENTIALS" in
     1) PLAY_AMBIENT_CREDENTIALS="strict" ;;
@@ -116,8 +122,8 @@ if [ -z "$PLAY_AMBIENT_CREDENTIALS" ] && [ -n "${PLAY_FORBID_AMBIENT_CREDENTIALS
     *) PLAY_AMBIENT_CREDENTIALS="invalid-legacy-policy" ;;
   esac
 fi
-# Sin una politica explicita el preflight falla cerrado, igual que antes del
-# cambio de nombre.
+# Without an explicit policy the preflight fails closed, like it did before
+# the rename.
 PLAY_AMBIENT_CREDENTIALS="${PLAY_AMBIENT_CREDENTIALS:-strict}"
 PLAY_VERIFY_WITH_PLAY="${PLAY_VERIFY_WITH_PLAY:-required}"
 PLAY_PACKAGE_NAME="${PLAY_PACKAGE_NAME:-com.dowardev.onespend}"
@@ -125,12 +131,12 @@ PLAY_TOKEN_URL="${PLAY_TOKEN_URL:-https://oauth2.googleapis.com/token}"
 PLAY_PLAY_API_URL="${PLAY_PLAY_API_URL:-https://androidpublisher.googleapis.com/androidpublisher/v3/applications}"
 PLAY_NETWORK_TIMEOUT="${PLAY_NETWORK_TIMEOUT:-30}"
 
-# El fallo se reporta en stderr y, en GitHub Actions, tambien como anotacion
-# del run: un error que solo existe en el log del paso se pierde de vista.
+# The failure is reported on stderr and, in GitHub Actions, also as a run
+# annotation: an error that only exists in the step log is easy to miss.
 fail() {
   local message="$*"
   if [ "${GITHUB_ACTIONS:-}" = "true" ]; then
-    # Una anotacion es una sola linea, y % / CR tienen su propio escapado.
+    # An annotation is a single line, and % / CR have their own escaping.
     printf '::error::%s\n' "$(printf '%s' "$message" | sed -e 's/%/%25/g' -e 's/\r/%0D/g' | tr '\n' ' ')"
   fi
   echo "$script_name: ERROR: $message" >&2
@@ -146,34 +152,34 @@ case "$PLAY_PREFLIGHT_SCOPE" in
   *) fail "PLAY_PREFLIGHT_SCOPE must be 'full', 'credentials' or 'bundle', got '$PLAY_PREFLIGHT_SCOPE'" ;;
 esac
 
-# La politica de credenciales ambientales es una de tres: un valor mal escrito
-# tiene que dar un error de configuracion, no dejar la proteccion en un
-# estado que nadie pidio.
+# The ambient credential policy is one of three: a misspelled value has to
+# give a configuration error, not leave the protection in a state nobody
+# asked for.
 case "$PLAY_AMBIENT_CREDENTIALS" in
   warn | strict | off) ;;
   invalid-legacy-policy) fail "PLAY_FORBID_AMBIENT_CREDENTIALS must be '1' or '0', got '${PLAY_FORBID_AMBIENT_CREDENTIALS:-}'" ;;
   *) fail "PLAY_AMBIENT_CREDENTIALS must be 'warn', 'strict' or 'off', got '$PLAY_AMBIENT_CREDENTIALS'" ;;
 esac
 
-# La verificacion contra la API de Play es una de dos: un valor mal escrito
-# tiene que dar un error de configuracion, no dejar la proteccion apagada.
+# The verification against the Play API is one of two: a misspelled value has
+# to give a configuration error, not leave the protection off.
 case "$PLAY_VERIFY_WITH_PLAY" in
   required | off) ;;
   *) fail "PLAY_VERIFY_WITH_PLAY must be 'required' or 'off', got '$PLAY_VERIFY_WITH_PLAY'" ;;
 esac
 
-# Normaliza un fingerprint: sin dos puntos, en mayusculas.
+# Normalizes a fingerprint: without colons, uppercase.
 normalize_fingerprint() {
   printf '%s' "$1" | tr -d ' :' | tr '[:lower:]' '[:upper:]'
 }
 
 # ------------------------------------------------- ambient credentials
-# Supply cae en Application Default Credentials cuando no recibe credenciales
-# explicitas. Este job siempre le pasa una (SUPPLY_JSON_KEY_DATA), y en el
-# codigo de Supply esa credencial explicita tiene precedencia: las
-# ambientales no se usan. Por eso la presencia de credenciales ambientales no
-# es un error por si sola, sino algo que se reporta (y que en modo 'strict'
-# bloquea).
+# Supply falls back to Application Default Credentials when it does not get
+# an explicit credential. This job always passes one (SUPPLY_JSON_KEY_DATA),
+# and in the Supply code that explicit credential takes precedence: the
+# ambient ones are not used. That is why the presence of ambient credentials
+# is not an error on its own, but something that is reported (and that in
+# 'strict' mode blocks).
 ambient_credential_sources() {
   local found=()
   if [ -n "${GOOGLE_APPLICATION_CREDENTIALS:-}" ]; then
@@ -201,28 +207,29 @@ if [ "$PLAY_AMBIENT_CREDENTIALS" != "off" ]; then
   fi
 fi
 
-# python3 es un requisito duro: sin el no se puede leer el package.json como
-# JSON, ni validar el service account, ni deducir el historial publicado. Se
-# comprueba una vez, al principio, para que el fallo sea explicito y no un
-# error raro mas adelante.
+# python3 is a hard requirement: without it the package.json cannot be read
+# as JSON, the service account cannot be validated and the published history
+# cannot be derived. It is checked once, at the beginning, so the failure is
+# explicit instead of a weird error later on.
 if ! command -v python3 > /dev/null 2>&1; then
   fail "python3 is required to read the package manifest, to validate the Play service account JSON and to read the published version history"
 fi
 
-# ----------------------------------------------------------- credenciales
-# Esta parte corre en los dos scopes: la credencial que fastlane consume es
-# la que tiene que estar atada a la identidad documentada, se valide lo que se
-# valide alrededor.
+# ----------------------------------------------------------- credentials
+# This part runs in both scopes: the credential fastlane consumes is the one
+# that has to be tied to the documented identity, whatever else is validated
+# around it.
 #
-# Vive ACIA, antes de la parte de tag y version, por dos razones: el scope
-# 'credentials' es el chequeo temprano que corre antes del build nativo, y la
-# verificacion contra la API (abajo) tiene que poder subir el piso de
-# versionCode publicado.
-# El scope 'bundle' NO usa esta parte. Existe para ejercitar el camino de
-# release (build nativo, firma con la upload key, preflight del artefacto) en
-# cada pull request, sin una tag de release y sin una credencial de Play en el
-# repositorio. Lo que un bundle no puede decir sin credencial es si la cuenta
-# sirve para publicar, y eso lo responde el scope 'credentials'.
+# It lives HERE, before the tag and version part, for two reasons: the
+# 'credentials' scope is the early check that runs before the native build,
+# and the verification against the API (below) has to be able to raise the
+# published versionCode floor.
+# The 'bundle' scope does NOT use this part. It exists to exercise the
+# release path (native build, signing with the upload key, artifact preflight)
+# on every pull request, without a release tag and without a Play credential
+# in the repository. What a bundle cannot say without a credential is
+# whether the account can publish, and that is what the 'credentials' scope
+# answers.
 account_email=""
 if [ "$PLAY_PREFLIGHT_SCOPE" != "bundle" ]; then
   if [ -z "$PLAY_SERVICE_ACCOUNT_JSON" ]; then
@@ -235,8 +242,8 @@ if [ "$PLAY_PREFLIGHT_SCOPE" != "bundle" ]; then
     fail "the Play service account JSON is not valid JSON"
   fi
 
-  # El service account se lee del JSON, no con un grep: la identidad que
-  # publica tiene que ser exactamente la documentada.
+  # The service account is read from the JSON, not with a grep: the identity
+  # that publishes has to be exactly the documented one.
   account_email=$(printf '%s' "$PLAY_SERVICE_ACCOUNT_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("client_email") or "")' 2> /dev/null)
   if [ -z "$account_email" ]; then
     fail "the Play service account JSON has no client_email"
@@ -250,9 +257,10 @@ if [ "$PLAY_PREFLIGHT_SCOPE" != "bundle" ]; then
     fail "the Play service account JSON has no private_key"
   fi
 
-  # La clave privada tiene que ser una clave privada usable, no un cuerpo
-  # truncado o corrupto: con un cuerpo invalido el upload falla al firmar el
-  # JWT, en la API, con un error que no dice cual fue el problema.
+  # The private key has to be a usable private key, not a truncated or
+  # corrupted body: with an invalid body the upload fails while signing the
+  # JWT, inside the API, with an error that does not say what the problem
+  # was.
   if command -v "$PLAY_OPENSSL" > /dev/null 2>&1; then
     key_file="$(mktemp "${TMPDIR:-/tmp}/play-publish-key.XXXXXX")" || key_file=""
     if [ -n "$key_file" ]; then
@@ -269,20 +277,20 @@ if [ "$PLAY_PREFLIGHT_SCOPE" != "bundle" ]; then
   fi
 fi
 
-# ------------------------------------------------ verificacion contra Play
-# El chequeo offline de arriba NO prueba que la cuenta este habilitada en
-# Google Cloud, que la clave siga siendo la de esa cuenta, ni que la cuenta
-# tenga permiso sobre la app. Eso solo se sabe autenticando: se firma un JWT
-# con la clave privada, se lo cambia por un access token y con ese token se
-# leen los tracks de la app.
+# ------------------------------------------------ verification against Play
+# The offline check above does NOT prove that the account is enabled in
+# Google Cloud, that the key still belongs to that account, or that the
+# account has permission on the app. That is only known by authenticating: a
+# JWT is signed with the private key, exchanged for an access token and the
+# tracks of the app are read with that token.
 #
-# La misma llamada devuelve el estado real de la publicacion: el mayor
-# versionCode que Play esta sirviendo a los usuarios y, aparte, el mayor
-# versionCode que Play tiene reservado en una release que todavia no sirve
-# (en draft o detenida). El primero es el piso que ninguna variable del
-# repositorio puede garantizar, porque una variable puede quedar vieja y
-# nadie se entera; el segundo no es un piso publicado, pero Play no reutiliza
-# un versionCode que ya recibio, asi que tampoco se puede publicar con el.
+# The same call returns the real state of the publication: the highest
+# versionCode Play is serving to users and, separately, the highest
+# versionCode Play has reserved in a release that is not serving yet (draft
+# or halted). The first is the floor that no repository variable can
+# guarantee, because a variable can go stale and nobody notices; the second
+# is not a published floor, but Play does not reuse a versionCode it already
+# received, so nothing can be published with it either.
 live_published_code=""
 reserved_published_code=""
 if [ "$PLAY_VERIFY_WITH_PLAY" = "required" ]; then
@@ -323,9 +331,9 @@ if [ "$PLAY_VERIFY_WITH_PLAY" = "required" ]; then
 fi
 
 if [ "$PLAY_PREFLIGHT_SCOPE" = "credentials" ]; then
-  # Solo la credencial: la parte de tag, version y bundle ya se valido en el
-  # preflight completo, y aca lo que importa es la variable exacta que
-  # fastlane va a consumir.
+  # Only the credential: the tag, version and bundle part was already
+  # validated in the full preflight, and what matters here is the exact
+  # variable fastlane is going to consume.
   echo "$script_name: OK"
   echo "  credentials:  service account $account_email"
   if [ -n "$live_published_code" ]; then
@@ -341,8 +349,8 @@ fi
 if [ -z "$PLAY_TAG" ]; then
   fail "PLAY_TAG is empty: there is no release tag to publish"
 fi
-# La gramatica de las tags vive en un solo archivo, compartido con el gate del
-# workflow: si se duplica, el gate y el preflight pueden discrepar.
+# The tag grammar lives in a single file, shared with the workflow gate: if
+# it is duplicated, the gate and the preflight can disagree.
 if ! bash "$script_dir/release-tag.sh" stable "$PLAY_TAG"; then
   fail "release tag '$PLAY_TAG' must be an exact vX.Y.Z tag (prerelease tags are not published to Play)"
 fi
@@ -354,8 +362,8 @@ fi
 
 package_version=""
 version_code=""
-# python3 lee el package.json como lo que es (un JSON), no con una
-# expresion regular sobre el texto.
+# python3 reads the package.json as what it is (JSON), not with a regular
+# expression over the text.
 if ! parsed=$(python3 - "$PLAY_PACKAGE_JSON" <<'PY'
 import json
 import sys
@@ -369,11 +377,11 @@ except Exception as error:
 
 version = data.get("version", "")
 version_code = data.get("versionCode", "")
-# El tipo importa: un versionCode de texto ("8300") no es un entero aunque se
-# imprima igual que uno numerico, y la comparacion con -le necesita un entero.
+# The type matters: a text versionCode ("8300") is not an integer even if it
+# prints like a numeric one, and the comparison with -le needs an integer.
 is_integer = isinstance(version_code, int) and not isinstance(version_code, bool)
-# Separador explicito: un valor ausente tiene que viajar como campo vacio y
-# no como la palabra que ocupa su lugar.
+# Explicit separator: an absent value has to travel as an empty field and not
+# as the word that occupies its place.
 print("%s|%s|%s" % (version, version_code, "yes" if is_integer else "no"))
 PY
 ); then
@@ -392,10 +400,10 @@ fi
 if [ -z "$version_code" ]; then
   fail "package file '$PLAY_PACKAGE_JSON' has no versionCode"
 fi
-# El versionCode tiene que ser un entero: bash compara con -le, y con un
-# operando no numerico devuelve error y estado falso, con lo cual la
-# comparacion se saltaria y el preflight aprobaria un versionCode que nunca
-# comparo contra el minimo publicado.
+# The versionCode has to be an integer: bash compares with -le, and with a
+# non numeric operand it returns an error and a false status, which would
+# skip the comparison and let the preflight approve a versionCode that was
+# never compared against the published minimum.
 if [ "$version_code_is_integer" != "yes" ]; then
   fail "package file '$PLAY_PACKAGE_JSON' has a versionCode that is not an integer: '$version_code'"
 fi
@@ -405,30 +413,30 @@ fi
 if ! printf '%s' "$PLAY_MIN_VERSION_CODE" | grep -Eq '^[0-9]+$'; then
   fail "PLAY_MIN_VERSION_CODE must be a number, got '$PLAY_MIN_VERSION_CODE'"
 fi
-# La forma decimal tiene que ser canonica. Bash lee un numero con ceros a la
-# izquierda como octal: un valor como 08300 no es un numero valido en esa
-# base, la comparacion con -le o -gt devuelve error y estado falso, y el
-# piso se compararia contra nada. Un valor no canonico se rechaza antes de
-# comparar, no despues.
+# The decimal form has to be canonical. Bash reads a number with leading
+# zeros as octal: a value like 08300 is not a valid number in that base, the
+# comparison with -le or -gt returns an error and a false status, and the
+# floor would be compared against nothing. A non canonical value is rejected
+# before comparing, not after.
 if ! printf '%s' "$PLAY_MIN_VERSION_CODE" | grep -Eq '^(0|[1-9][0-9]*)$'; then
   fail "PLAY_MIN_VERSION_CODE must be a decimal number without leading zeros, got '$PLAY_MIN_VERSION_CODE'"
 fi
 
-# ---------------------------------------------- piso de versionCode publicado
-# La variable manual es una parte del piso, no todo el piso: si el operador
-# publica una release y no avanza la variable, el historial del repositorio
-# sigue diciendo cual fue el ultimo versionCode realmente publicado. El piso
-# efectivo es el mayor de los dos.
+# ---------------------------------------------- published versionCode floor
+# The manual variable is a part of the floor, not the whole floor: if the
+# operator publishes a release and does not bump the variable, the history of
+# the repository still says what the last really published versionCode was.
+# The effective floor is the greater of the two.
 #
-# Se consideran solo las releases anteriores a la que se esta publicando: la
-# release actual todavia no esta publicada, y las posteriores no pueden
-# haber salido todavia.
+# Only the releases before the one being published are considered: the
+# current release is not published yet, and the later ones cannot have come
+# out yet.
 #
-# Del historial solo cuentan las tags estables (vX.Y.Z): a Google Play llega
-# unicamente una release por tag exacta, y las prereleases (alpha, beta, rc,
-# dryrun) van a F-Droid y nunca se publican en Play. Si una prerelease
-# contara en el piso, un versionCode valido quedaria bloqueado por una
-# release que Google Play nunca vio.
+# Only stable tags (vX.Y.Z) count from the history: Google Play receives one
+# release per exact tag, and the prereleases (alpha, beta, rc, dryrun) go to
+# F-Droid and are never published to Play. If a prerelease counted towards
+# the floor, a valid versionCode would be blocked by a release Google Play
+# never saw.
 published_floor=$(python3 - "$PLAY_REPO_ROOT" "$package_version" "$PLAY_PACKAGE_JSON_REL" "$script_dir/release-tag.sh" <<'PY'
 import json
 import re
@@ -444,16 +452,17 @@ root, current_version, manifest_rel, tag_script = (
 
 
 def stable_pattern(path):
-    """La gramatica de las tags vive en release-tag.sh.
+    """The tag grammar lives in release-tag.sh.
 
-    Copiarla aqui hacia que las dos copias se separen: el preflight
-    contaria en el piso un tag que el gate del workflow no reconoce como
-    release (por ejemplo un sufijo que no es alpha, beta, rc ni dryrun), y
-    el piso dejaria de ser el piso.
+    Copying it here would let the two copies drift apart: the preflight
+    would count towards the floor a tag that the workflow gate does not
+    recognise as a release (for example a suffix that is not alpha, beta, rc
+    nor dryrun), and the floor would stop being the floor.
 
-    Del historial de Play se lee el patron de las tags estables: las
-    prereleases son releases para F-Droid, pero no llegan a Google Play, y
-    su versionCode no puede ser el piso de lo que Play ya publico.
+    From the Play history the pattern of the stable tags is read: the
+    prereleases are releases for F-Droid, but they do not reach Google Play,
+    and their versionCode cannot be the floor of what Play already
+    published.
     """
     try:
         with open(path, encoding="utf-8") as handle:
@@ -493,12 +502,12 @@ for tag in tags.stdout.split():
     match = stable_re.match(tag)
     if not match:
         continue
-    # El patron estable captura los tres numeros de la version.
+    # The stable pattern captures the three numbers of the version.
     try:
         version = tuple(int(part) for part in match.groups()[:3])
     except ValueError:
         continue
-    # Solo las releases anteriores: la actual todavia no se publico.
+    # Only the earlier releases: the current one is not published yet.
     if version >= current:
         continue
     shown = git("show", "%s:%s" % (tag, manifest_rel))
@@ -510,8 +519,8 @@ for tag in tags.stdout.split():
         continue
     code = data.get("versionCode")
     if not isinstance(code, int) or isinstance(code, bool):
-        # Mismo fallback que usa el build de Gradle cuando el manifiesto no
-        # trae un versionCode explicito.
+        # Same fallback the Gradle build uses when the manifest does not
+        # carry an explicit versionCode.
         code = version[0] * 100000 + version[1] * 100 + version[2]
     if best is None or code > best:
         best = code
@@ -535,14 +544,14 @@ else
   floor_source="PLAY_MIN_VERSION_CODE (the release history was not available)"
 fi
 
-# El estado real de Play manda: es el unico piso que no depende de que
-# alguien mantenga una variable al dia. Si el estado vivo ya tiene un
-# versionCode mayor, ese es el piso, y una release con un versionCode igual o
-# menor se rechaza antes de tocar la API.
+# The real state of Play wins: it is the only floor that does not depend on
+# someone keeping a variable up to date. If the live state already has a
+# higher versionCode, that is the floor, and a release with an equal or lower
+# versionCode is rejected before touching the API.
 #
-# Toda la aritmetica es decimal explicita (10#): con un operando que tenga
-# ceros a la izquierda bash lo leeria como octal, la comparacion devolveria
-# error y estado falso, y el piso no se compararia contra nada.
+# All the arithmetic is explicitly decimal (10#): with an operand that has
+# leading zeros bash would read it as octal, the comparison would return an
+# error and a false status, and the floor would be compared against nothing.
 if [ -n "$live_published_code" ]; then
   if [ "$((10#$live_published_code))" -gt "$((10#$effective_floor))" ]; then
     effective_floor="$live_published_code"
@@ -556,11 +565,11 @@ if [ "$((10#$version_code))" -le "$((10#$effective_floor))" ]; then
   fail "versionCode $version_code is not greater than the last published versionCode $effective_floor ($floor_source)"
 fi
 
-# Un versionCode que Play ya recibio no se puede volver a usar, y no solo el
-# de una release viva: tambien el de una release en draft (todavia no se
-# sirve a los usuarios) o detenida (ya no se sirve). Por eso se revisa aparte
-# del piso publicado, con su propio mensaje: no es un versionCode publicado,
-# pero si esta consumido.
+# A versionCode that Play already received cannot be used again, and not only
+# the one of a live release: also the one of a release in draft (not serving
+# users yet) or halted (not serving anymore). That is why it is checked
+# apart from the published floor, with its own message: it is not a
+# published versionCode, but it is consumed.
 if [ -n "$reserved_published_code" ] && [ "$((10#$reserved_published_code))" -ge "$((10#$version_code))" ]; then
   fail "versionCode $version_code is not greater than the versionCode $reserved_published_code that Google Play already reserved in a release that is not published to users: Play does not reuse a versionCode it already received"
 fi
@@ -604,11 +613,11 @@ if [ -n "$PLAY_EXPECTED_CERT_SHA256" ]; then
   fi
 fi
 
-# ------------------------------- el bundle y el package.json deben coincidir
-# El manifest de un AAB es un protobuf binario (no un XML), asi que se lee
-# decodificando sus campos. El versionCode que se sube es el del bundle: si
-# el package.json y el bundle no coinciden, se sube otra version que la que
-# se cree estar revisando.
+# ------------------------------- the bundle and the package.json must match
+# The manifest of an AAB is a binary protobuf (not an XML), so it is read by
+# decoding its fields. The versionCode that gets uploaded is the one of the
+# bundle: if the package.json and the bundle do not match, a different
+# version is uploaded than the one that was supposedly reviewed.
 if ! bundle_manifest=$(python3 - "$PLAY_AAB_PATH" <<'PY'
 import sys
 import zipfile
@@ -661,20 +670,20 @@ def as_text(data):
 
 
 def attributes_of(element):
-    """Los atributos de un elemento del manifest (nombre, valor).
+    """The attributes of a manifest element (name, value).
 
-    El manifest de un AAB real es un protobuf binario de aapt2. En el bundle
-    real los atributos del elemento llegan en el campo 4 y cada atributo
-    trae el nombre en el campo 2 y el valor en el 3.
+    The manifest of a real AAB is a binary aapt2 protobuf. In the real
+    bundle the attributes of the element arrive in field 4 and each
+    attribute carries the name in field 2 and the value in field 3.
 
-    Se aceptan las otras dos formas conocidas, porque un cambio de esquema
-    de aapt2 no puede dejar al preflight sin poder leer el bundle que si es
-    valido:
-      * los atributos en el campo 3, con nombre en 2 y valor en 3;
-      * los atributos en el campo 3, con nombre en 1 y valor en 2 (el schema
-        de Resources.proto).
-    La forma del bundle real se lee primero: si el nombre se lee mal, el
-    preflight falla y no aprueba un bundle equivocado.
+    The other two known shapes are accepted, because a change in the aapt2
+    schema cannot leave the preflight unable to read a bundle that is
+    indeed valid:
+      * the attributes in field 3, with the name in 2 and the value in 3;
+      * the attributes in field 3, with the name in 1 and the value in 2 (the
+        Resources.proto schema).
+    The shape of the real bundle is read first: if the name is read wrong,
+    the preflight fails instead of approving the wrong bundle.
     """
     found = []
     try:
@@ -710,7 +719,7 @@ def attributes_of(element):
 
 
 def collect(data, depth=0, found=None):
-    """Busca los atributos del manifest en todo el arbol."""
+    """Looks for the manifest attributes in the whole tree."""
     if found is None:
         found = []
     try:
@@ -756,15 +765,16 @@ IFS='|' read -r bundle_version_code bundle_version_name bundle_package_name <<< 
 if [ -z "$bundle_version_code" ]; then
   fail "the Android App Bundle '$PLAY_AAB_PATH' does not declare a versionCode"
 fi
-# Un campo que no se puede leer no es un campo que coincide: si la
-# comparacion se salta, un bundle sin package (o sin version) pasaria el
-# control sin haber demostrado que es el de la app que se va a publicar.
+# A field that cannot be read is not a field that matches: if the
+# comparison is skipped, a bundle without package (or without version) would
+# pass the check without having shown that it is the one of the app that is
+# going to be published.
 if [ -z "$bundle_package_name" ]; then
   fail "the Android App Bundle '$PLAY_AAB_PATH' does not declare a package: the bundle cannot be tied to the app that is going to be published"
 fi
-# El bundle tiene que ser de la app que se va a publicar: un AAB de otra
-# aplicacion llegaria a la API de Play y fallaria ahi, con un error que no
-# dice que el problema era el bundle equivocado.
+# The bundle has to be the app that is going to be published: an AAB of
+# another application would reach the Play API and fail there, with an error
+# that does not say the problem was the wrong bundle.
 if [ -n "$PLAY_PACKAGE_NAME" ] && [ "$bundle_package_name" != "$PLAY_PACKAGE_NAME" ]; then
   fail "the built bundle declares package '$bundle_package_name' but the expected package is '$PLAY_PACKAGE_NAME'"
 fi

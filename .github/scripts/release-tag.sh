@@ -1,28 +1,30 @@
 #!/usr/bin/env bash
-# Gramática de las tags de release, en un solo lugar.
+# Grammar of the release tags, in a single place.
 #
-# El gate del workflow (release_gate) y el preflight de Play tienen que
-# coincidir en qué es una release: si las dos copias del patrón se separan,
-# el workflow puede seleccionar una release que el preflight después rechaza
-# (o al revés), y el fallo aparece en el upload y no en el gate.
+# The workflow gate (release_gate) and the Play preflight have to agree on
+# what a release is: if the two copies of the pattern drift apart, the
+# workflow can select a release that the preflight then rejects (or the
+# other way around), and the failure shows up in the upload and not in the
+# gate.
 #
-# Uso:
-#   bash .github/scripts/release-tag.sh release <tag>   -> 0 si es una release
-#   bash .github/scripts/release-tag.sh stable <tag>    -> 0 si es una release estable
+# Usage:
+#   bash .github/scripts/release-tag.sh release <tag>   -> 0 if it is a release
+#   bash .github/scripts/release-tag.sh stable <tag>    -> 0 if it is a stable release
 #
-# "release" acepta las prereleases (vX.Y.Z-rc.1): se publican a F-Droid.
-# "stable" solo acepta las exactas vX.Y.Z: son las que llegan a Google Play,
-# porque Play publica una version por release.
+# "release" accepts the prereleases (vX.Y.Z-rc.1): they are published to
+# F-Droid.
+# "stable" only accepts the exact vX.Y.Z: those are the ones that reach
+# Google Play, because Play publishes one version per release.
 
 set -uo pipefail
 
-# Los patrones llevan capturadas las partes de la version: el preflight
-# deduce el piso publicado del historial de releases y necesita los numeros,
-# no solo un si/no. Los grupos capturados no cambian el resultado de grep.
+# The patterns carry captured parts of the version: the preflight deduces
+# the published floor from the release history and needs the numbers, not
+# only a yes/no. The capture groups do not change the result of grep.
 #
-# release_version_pattern es la unica definicion de que es una release: el
-# preflight la lee de este archivo en vez de copiar el patron, para que las
-# dos copias no se separen nunca.
+# release_version_pattern is the only definition of what a release is: the
+# preflight reads it from this file instead of copying the pattern, so that
+# the two copies never drift apart.
 release_version_pattern='^v([0-9]+)\.([0-9]+)\.([0-9]+)(-(alpha|beta|rc|dryrun)\.[0-9]+)?$'
 stable_version_pattern='^v([0-9]+)\.([0-9]+)\.([0-9]+)$'
 
