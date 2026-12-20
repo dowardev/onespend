@@ -1273,6 +1273,50 @@ else
   fi
 fi
 
+# Una tag desde una rama sirve para probar la publicacion en Google Play sin
+# mover el servidor ni la web. Los despliegues a produccion solo pueden
+# correr cuando el commit tagueado ya esta integrado en la rama por
+# defecto: si no, una tag de prueba lleva el server a un estado sin
+# integrar.
+deploys_gate_ok=1
+for deploy_job in backend_deploy frontend_deploy; do
+  deploy_block="$(job_block "$deploy_job")"
+  if ! grep -qF "needs.release_gate.outputs.on_main == 'true'" <<<"$deploy_block"; then
+    echo "FAIL wiring-deploys-require-the-release-on-main: $deploy_job can deploy a tag that is not integrated"
+    failed=$((failed + 1))
+    deploys_gate_ok=0
+  fi
+done
+if [ "$deploys_gate_ok" -eq 1 ]; then
+  echo "ok   wiring-deploys-require-the-release-on-main"
+  passed=$((passed + 1))
+fi
+
+# El gate es solo para los despliegues: la publicacion en Play tiene que
+# poder correr desde una rama, que es justo el caso que el gate habilita.
+publish_block="$(job_block android_play_publish)"
+if grep -qF "on_main" <<<"$publish_block"; then
+  echo "FAIL wiring-play-publish-not-gated-by-on-main: android_play_publish is gated by the integration of the release"
+  failed=$((failed + 1))
+else
+  echo "ok   wiring-play-publish-not-gated-by-on-main"
+  passed=$((passed + 1))
+fi
+
+# El gate tiene que existir de verdad: el release_gate tiene que exponer el
+# output y el paso que lo calcula.
+release_gate_block="$(job_block release_gate)"
+if ! grep -qF "on_main: \${{ steps.on_main.outputs.on_main }}" <<<"$release_gate_block"; then
+  echo "FAIL wiring-release-gate-computes-on-main: the release_gate job has no on_main output"
+  failed=$((failed + 1))
+elif ! grep -qF "id: on_main" <<<"$release_gate_block"; then
+  echo "FAIL wiring-release-gate-computes-on-main: the release_gate job has no step that computes on_main"
+  failed=$((failed + 1))
+else
+  echo "ok   wiring-release-gate-computes-on-main"
+  passed=$((passed + 1))
+fi
+
 echo
 echo "passed: $passed, failed: $failed"
 [ "$failed" -eq 0 ] || exit 1

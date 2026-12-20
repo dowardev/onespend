@@ -443,6 +443,22 @@ The job uses `environment: production`, whose protection requires a review by
 `towardev`. **Nobody publishes without approving that review first** — the
 approval is the human gate, and it happens before the upload, not after.
 
+**Scope of a release tag**
+
+A stable tag drives three jobs: `backend_deploy`, `frontend_deploy` and
+`android_play_publish`. The two server/web deploys only run when the tagged
+commit is already integrated into the default branch: `release_gate` asks the
+GitHub API whether the tagged commit is contained in `main` and publishes the
+answer as its `on_main` output, and both deploy jobs require it.
+
+That gate is what makes a Play-only test possible. A tag cut from a feature
+branch publishes the Android bundle to the open testing track and leaves the
+server and the web untouched. A tag cut from `main` deploys everything, as
+before.
+
+> A Play-only tag still consumes a `versionCode`: Play never releases it, so
+> the next build of that line has to use a higher one.
+
 That protection is a repository setting, not something the workflow file can
 enforce: if the `production` environment has no required reviewer, a release
 tag would upload to Play unattended. Check it with:
