@@ -726,6 +726,26 @@ class Handler(BaseHTTPRequestHandler):
             self.reply_html(404, "<html><body>Error 404 (Not Found)</body></html>")
             return
         codes = "8300" if MODE == "published-8300" else "8200"
+        if MODE == "published-8400":
+            # A later release went out while the candidate was never
+            # published: the live versionCode is higher, but the candidate
+            # is NOT among the versionCodes that Play is serving.
+            self.reply(200, {"tracks": [
+                {"track": "internal", "releases": [{"status": "completed", "versionCodes": ["8100"]}]},
+                {"track": "beta", "releases": [{"status": "completed", "versionCodes": ["8400"]}]},
+            ]})
+            return
+        if MODE == "published-both":
+            # Two published releases: the older one is still served, so its
+            # versionCode is published too.
+            self.reply(200, {"tracks": [
+                {"track": "internal", "releases": [{"status": "completed", "versionCodes": ["8100"]}]},
+                {"track": "beta", "releases": [
+                    {"status": "completed", "versionCodes": ["8200"]},
+                    {"status": "completed", "versionCodes": ["8300"]},
+                ]},
+            ]})
+            return
         if MODE in ("draft-8400", "halted-8400", "draft-8000"):
             # A release Play is not serving to users: in draft it was not
             # served yet, in halted it is not served anymore. Their
@@ -832,10 +852,36 @@ if command -v openssl > /dev/null 2>&1 && start_fake_play ok; then
     passed=$((passed + 1))
   fi
 
-  # A build that is older than what Play already published is skipped too:
-  # its versionCode was published before, and Play does not reuse one.
-  run_case "play-state-older-build-is-skipped" 0 "already published in Google Play" \
+  # A build that is older than what Play already published is skipped too,
+  # but only when its own versionCode was published: Play does not reuse
+  # one, and the release of that build exists.
+  stop_fake_play
+  start_fake_play published-both
+  run_case "play-state-older-published-build-is-skipped" 0 "already published in Google Play" \
     PLAY_PACKAGE_JSON="$work_dir/package-old-code.json" \
+    PLAY_VERIFY_WITH_PLAY="required" \
+    PLAY_TOKEN_URL="$fake_base/token" \
+    PLAY_PLAY_API_URL="$fake_base/androidpublisher/v3/applications" \
+    PLAY_MIN_VERSION_CODE="8000"
+
+  # A build that is older than what Play already published but was NEVER
+  # published is not published: the upload cannot be skipped, and the
+  # preflight has to say why instead of approving a missing release.
+  stop_fake_play
+  start_fake_play published-8300
+  run_case "play-state-older-build-is-not-published" 1 "is not greater than the last published versionCode" \
+    PLAY_PACKAGE_JSON="$work_dir/package-old-code.json" \
+    PLAY_VERIFY_WITH_PLAY="required" \
+    PLAY_TOKEN_URL="$fake_base/token" \
+    PLAY_PLAY_API_URL="$fake_base/androidpublisher/v3/applications" \
+    PLAY_MIN_VERSION_CODE="8000"
+
+  # A later release that is live does not make the candidate published:
+  # skipping the upload here would turn a missing release into a green
+  # deployment.
+  stop_fake_play
+  start_fake_play published-8400
+  run_case "play-state-later-release-does-not-hide-a-missing-release" 1 "is not greater than the last published versionCode" \
     PLAY_VERIFY_WITH_PLAY="required" \
     PLAY_TOKEN_URL="$fake_base/token" \
     PLAY_PLAY_API_URL="$fake_base/androidpublisher/v3/applications" \
@@ -1132,6 +1178,20 @@ else
       release_mapping_case "wiring-release-uses-the-notes" "github-release-notes.sh"
       release_mapping_case "wiring-release-requires-the-release-on-main" "needs.release_gate.outputs.on_main == 'true'"
       release_mapping_case "wiring-release-asset" "onespend-\$version.apk"
+
+      # The GitHub release is the last step of the release: it cannot be
+      # published while the deployment of the rest of the monorepo is
+      # pending or failed, or F-Droid would consume the binary of an
+      # incomplete release.
+      release_mapping_case "wiring-release-needs-the-play-upload" "android_play_publish]"
+      release_mapping_case "wiring-release-needs-the-backend-deploy" "backend_deploy,"
+      release_mapping_case "wiring-release-needs-the-frontend-deploy" "frontend_deploy,"
+
+      # The published asset is only replaced when the release belongs to
+      # the same commit: a moved tag must not replace the binary that the
+      # consumers of the stable URL download.
+      release_mapping_case "wiring-release-checks-the-target" "targetCommitish"
+      release_mapping_case "wiring-release-pins-the-target" '--target "$GITHUB_SHA"'
 
       # The CI key signs a build that is never published: the release that
       # F-Droid downloads has to carry the upload key.

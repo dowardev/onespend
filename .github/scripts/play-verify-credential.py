@@ -24,10 +24,13 @@ It answers two questions that the preflight could not answer on its own:
 The script only uses the standard library. It prints on stdout:
 
     OK <published_versionCode> <number_of_tracks> <reserved_versionCode>
+    PUBLISHED_CODES <versionCode>[,<versionCode>...]
 
 where <published_versionCode> is the highest versionCode of a release that
 Play serves to users and <reserved_versionCode> is the highest versionCode of
-a release that Play does not serve yet. On stderr the reason of the failure,
+a release that Play does not serve yet. The second line carries the exact
+set of the versionCodes that Play is serving, so that the preflight can tell
+an already published build from a build that was never published. On stderr the reason of the failure,
 with exit code 1.
 """
 
@@ -296,6 +299,11 @@ def main():
         live = max(live_codes) if live_codes else 0
         reserved = max(reserved_codes) if reserved_codes else 0
         print("OK %d %d %d" % (live, len(tracks), reserved))
+        # The exact set of the versionCodes that Play is serving: the
+        # maximum alone cannot tell an already published build from a
+        # build that was never published, because a later release can
+        # already be live while the candidate is not.
+        print("PUBLISHED_CODES %s" % ",".join(str(code) for code in sorted(live_codes)))
         return 0
     finally:
         if key_file and os.path.exists(key_file):

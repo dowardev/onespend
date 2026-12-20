@@ -293,6 +293,7 @@ fi
 # received, so nothing can be published with it either.
 live_published_code=""
 reserved_published_code=""
+published_codes=""
 if [ "$PLAY_VERIFY_WITH_PLAY" = "required" ]; then
   if [ "$PLAY_PREFLIGHT_SCOPE" = "bundle" ]; then
     fail "the bundle scope does not authenticate against the Play API: set PLAY_VERIFY_WITH_PLAY=off"
@@ -328,6 +329,11 @@ if [ "$PLAY_VERIFY_WITH_PLAY" = "required" ]; then
   fi
   live_published_code="$probe_live_code"
   reserved_published_code="$probe_reserved_code"
+  # The exact set of the versionCodes that Play is serving to users. The
+  # maximum is not enough: a later release can already be live while the
+  # candidate was never published, and a numeric comparison would read
+  # that as an already published build.
+  published_codes="$(printf '%s\n' "$probe_output" | sed -n 's/^PUBLISHED_CODES //p' | head -n 1)"
 fi
 
 if [ "$PLAY_PREFLIGHT_SCOPE" = "credentials" ]; then
@@ -568,8 +574,14 @@ fi
 #
 # The marker below is the only thing the workflow reads to skip the upload:
 # the preflight itself never mutates anything.
-if [ -n "$live_published_code" ] && [ "$((10#$live_published_code))" -ge "$((10#$version_code))" ]; then
-  echo "$script_name: the release is already published in Google Play: versionCode $version_code is not greater than the published versionCode $live_published_code"
+#
+# The candidate counts as published only when its exact versionCode is one
+# of the versionCodes that Play is serving. A higher live versionCode is
+# NOT evidence of that: it may belong to a later release that went out
+# while this candidate was never published, and skipping the upload then
+# would turn a missing release into a green deployment.
+if [ -n "$published_codes" ] && [[ ",$published_codes," == *",$version_code,"* ]]; then
+  echo "$script_name: the release is already published in Google Play: the versionCode $version_code is one of the versionCodes that Play is serving"
   echo "PLAY_UPLOAD_STATUS=already_published"
   exit 0
 fi

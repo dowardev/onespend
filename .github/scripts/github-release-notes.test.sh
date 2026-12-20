@@ -89,6 +89,21 @@ fi
 # release that says nothing.
 check "notes-of-an-unknown-version" 1 "no entry for the version" 0.99.0 "$changelog"
 
+# An entry without body is the same case: the version exists in the
+# changelog, but there is nothing to publish under it.
+empty_changelog="$work_dir/CHANGELOG-empty-entry.md"
+cat > "$empty_changelog" <<'MD'
+# Changelog
+
+## [v0.83.0] - 2026-12-19
+
+## [v0.82.0] - 2026-11-28
+
+### Added
+- The change of 0.82.0.
+MD
+check "notes-of-an-empty-entry" 1 "is empty" 0.83.0 "$empty_changelog"
+
 # Without a version there is nothing to describe.
 check "notes-without-version" 1 "the version is empty" "" "$changelog"
 
