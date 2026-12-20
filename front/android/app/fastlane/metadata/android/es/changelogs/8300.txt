@@ -1,0 +1,5 @@
+v0.83.0
+• La página de descargas lista la ficha de Google Play y una entrada de Taptry, así la app se puede instalar desde la tienda.
+• Cada petición de la app a su propia API lleva la prueba DPoP, así la app ya no responde 401 al sincronizar ni al cargar adjuntos o imágenes.
+• Un segundo dispositivo ya no revierte un cambio más nuevo hecho en el servidor.
+• Editar un proveedor, un producto o una cuenta conserva la fecha de creación y los metadatos que el servidor tiene.

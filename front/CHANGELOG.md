@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.83.0] - 2026-12-19
+
 ### Added
 - The downloads page now lists the Google Play listing and a new Taptry entry next to F-Droid and Uptodown, so the Android app can be installed from the Play Store or from Taptry without leaving the app. Both entries are enabled and open their public store listing.
 
