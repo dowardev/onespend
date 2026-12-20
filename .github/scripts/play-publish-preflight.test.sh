@@ -951,17 +951,15 @@ job_block() {
   ' "$workflow_file"
 }
 
-# El bloque de un step: desde su "- name:" hasta el "- name:" siguiente.
-# El corte incluye el encabezado del job siguiente: un bloque que se pasa al
-# job vecino puede tomar prestadas sus lineas y dar por cierto un mapeo que
-# este step no tiene.
+# El bloque de un step: desde su "- name:" hasta el "- name:" siguiente,
+# dentro del job que lo contiene: un step repetido en otro job no cuenta.
 step_block() {
-  awk -v step="$1" '
+  local job="$1" step="$2"
+  job_block "$job" | awk -v step="$step" '
     $0 ~ "^      - name: " step "$" { in_step = 1 }
     in_step && /^      - name: / && $0 !~ "^      - name: " step "$" { in_step = 0 }
-    in_step && /^  [a-zA-Z0-9_-]+:/ { in_step = 0 }
     in_step { print }
-  ' "$workflow_file"
+  '
 }
 
 if [ -z "$workflow_file" ]; then
@@ -1031,7 +1029,19 @@ else
     bundle_mapping_case "wiring-bundle-no-play-api" "PLAY_VERIFY_WITH_PLAY: off"
     bundle_mapping_case "wiring-bundle-cert" "PLAY_EXPECTED_CERT_SHA1:"
     bundle_mapping_case "wiring-bundle-builds" "bundleRelease"
-    bundle_mapping_case "wiring-bundle-signs" "PLAY_KEYSTORE_BASE64"
+    bundle_mapping_case "wiring-bundle-signs" "CI_KEYSTORE_BASE64"
+    bundle_mapping_case "wiring-bundle-cert-ci" "PLAY_EXPECTED_CERT_SHA1: \${{ vars.PLAY_CI_KEY_SHA1 }}"
+
+    # La upload key de Play NO puede estar disponible en este job: el job
+    # corre en cada pull request y ahi el codigo es el del pull request, asi
+    # que la upload key no puede estar mapeada aca.
+    if grep -qE "PLAY_KEYSTORE_BASE64|PLAY_KEYSTORE_PASSWORD|PLAY_UPLOAD_KEY_SHA" <<<"$bundle_block"; then
+      echo "FAIL wiring-bundle-without-upload-key: the android_play_bundle job maps the Play upload key"
+      failed=$((failed + 1))
+    else
+      echo "ok   wiring-bundle-without-upload-key"
+      passed=$((passed + 1))
+    fi
 
     # La credencial no hace falta para validar el bundle: si este job
     # empieza a exigirla, el chequeo vuelve a depender de un secret que no
@@ -1069,7 +1079,7 @@ else
     # nombre tiene que llevar el run_id y el path tiene que ser el del AAB
     # firmado: sin este chequeo, un cambio en cualquiera de los dos
     # extremos rompe la validacion manual en silencio.
-    upload_step="$(step_block 'Upload the signed bundle for the manual validation')"
+    upload_step="$(step_block android_play_bundle 'Upload the signed bundle for the manual validation')"
     if [ -z "$upload_step" ]; then
       echo "FAIL wiring-bundle-uploads-the-artifact: the android_play_bundle job has no upload step for the signed bundle"
       failed=$((failed + 1))
@@ -1165,6 +1175,7 @@ else
   # 'production' solo la ven los jobs que declaran ese environment, y solo
   # despues de la aprobacion humana. Este chequeo es el que impide que
   # vuelva a colarse en un job sin environment.
+  # La upload key se rigue con la misma regla que la credencial.
   credential_jobs="$(awk '
     /^  [a-zA-Z0-9_-]+:$/ {
       if (name != "" && has_credential && !has_env) print name
@@ -1175,7 +1186,7 @@ else
       next
     }
     {
-      if ($0 ~ /PLAY_SERVICE_ACCOUNT_JSON|SUPPLY_JSON_KEY_DATA/) has_credential = 1
+      if ($0 ~ /PLAY_SERVICE_ACCOUNT_JSON|SUPPLY_JSON_KEY_DATA|PLAY_KEYSTORE_BASE64|PLAY_KEYSTORE_PASSWORD/) has_credential = 1
       if ($0 ~ /^[[:space:]]*environment: production[[:space:]]*$/) has_env = 1
     }
     END {
@@ -1198,7 +1209,7 @@ else
     if [ -z "$rollback_block" ]; then
       echo "FAIL wiring-rollback-guard-$rollback_job: the workflow has no $rollback_job job"
       failed=$((failed + 1))
-    elif grep -qF "inputs.play_validate != true" <<<"$rollback_block"; then
+    elif grep -qE '^[[:space:]]*if:.*inputs\.play_validate != true' <<<"$rollback_block"; then
       echo "ok   wiring-rollback-guard-$rollback_job"
       passed=$((passed + 1))
     else
@@ -1292,7 +1303,7 @@ else
   # El paso que revalida la credencial tiene que consultar la misma app que
   # se publica: si el paso va con el paquete por defecto y el upload va con
   # el configurado, se verifica una app y se publica en otra.
-  credential_step_block="$(step_block "Verify the upload credential")"
+  credential_step_block="$(step_block android_play_publish "Verify the upload credential")"
   if [ -z "$credential_step_block" ]; then
     echo "FAIL wiring-credential-step-package-name: the workflow has no step named 'Verify the upload credential'"
     failed=$((failed + 1))
@@ -1459,6 +1470,155 @@ elif ! grep -qF "id: on_main" <<<"$release_gate_block"; then
   failed=$((failed + 1))
 else
   echo "ok   wiring-release-gate-computes-on-main"
+  passed=$((passed + 1))
+fi
+
+# ----------------------------------------------------------- release notes
+#
+# Las release notes se suben con el binario, en el mismo edit de Play: una
+# release ya publicada descarta las notas que se le agregan despues. El
+# script arma el metadata path que recibe `fastlane supply`: el changelog
+# del versionCode que se publica, con los locales que Play acepta.
+
+notes_script="$script_dir/play-release-notes.sh"
+notes_source="$work_dir/metadata/android"
+mkdir -p "$notes_source/en-US/changelogs" "$notes_source/es/changelogs"
+printf 'v0.83.0\nEnglish notes\n' > "$notes_source/en-US/changelogs/8300.txt"
+printf 'v0.83.0\nNotas en espanol\n' > "$notes_source/es/changelogs/8300.txt"
+printf 'v0.82.0\nOld notes\n' > "$notes_source/en-US/changelogs/8200.txt"
+notes_destination=""
+
+notes_ok=1
+if ! notes_destination="$(bash "$notes_script" 8300 "$notes_source" 2> "$work_dir/notes.log")"; then
+  echo "FAIL notes-prepare-play-locales: the script failed on a metadata directory with notes"
+  sed 's/^/       /' "$work_dir/notes.log"
+  failed=$((failed + 1))
+  notes_ok=0
+fi
+
+if [ "$notes_ok" -eq 1 ]; then
+  # El locale que Play acepta es `es-ES`, no el `es` del repositorio.
+  for expected in "en-US/changelogs/8300.txt" "es-ES/changelogs/8300.txt"; do
+    if [ ! -f "$notes_destination/$expected" ]; then
+      echo "FAIL notes-prepare-play-locales: $expected is missing from the prepared metadata path"
+      failed=$((failed + 1))
+      notes_ok=0
+    fi
+  done
+
+  # El locale del repositorio no puede viajar a Play.
+  if [ -d "$notes_destination/es" ]; then
+    echo "FAIL notes-prepare-drops-the-repository-locale: the prepared metadata path keeps the es locale"
+    failed=$((failed + 1))
+    notes_ok=0
+  fi
+
+  # Solo viaja el changelog de la version que se publica: los historicos ya
+  # consumieron su versionCode.
+  if [ -f "$notes_destination/en-US/changelogs/8200.txt" ]; then
+    echo "FAIL notes-prepare-only-the-published-version: the prepared metadata path carries a historical changelog"
+    failed=$((failed + 1))
+    notes_ok=0
+  fi
+
+  # El texto de las notas es el del repositorio, sin recortes.
+  if ! grep -q "English notes" "$notes_destination/en-US/changelogs/8300.txt" 2> /dev/null; then
+    echo "FAIL notes-prepare-keeps-the-text: the English notes were not copied as they are"
+    failed=$((failed + 1))
+    notes_ok=0
+  fi
+  if ! grep -q "Notas en espanol" "$notes_destination/es-ES/changelogs/8300.txt" 2> /dev/null; then
+    echo "FAIL notes-prepare-keeps-the-text: the Spanish notes were not copied as they are"
+    failed=$((failed + 1))
+    notes_ok=0
+  fi
+
+  # El script escribe en un directorio propio: el source nunca es el destino.
+  if [ "$notes_destination" = "$notes_source" ]; then
+    echo "FAIL notes-prepare-owns-the-destination: the prepared metadata path is the source directory"
+    failed=$((failed + 1))
+    notes_ok=0
+  fi
+fi
+
+if [ "$notes_ok" -eq 1 ]; then
+  echo "ok   notes-prepare-play-locales"
+  passed=$((passed + 1))
+fi
+
+# Sin notas de la version que se publica, el job no puede seguir: la
+# release se publicaria sin release notes otra vez.
+if bash "$notes_script" 8400 "$notes_source" > "$work_dir/notes-missing.log" 2>&1; then
+  echo "FAIL notes-prepare-requires-notes: the script accepted a versionCode without notes"
+  failed=$((failed + 1))
+else
+  echo "ok   notes-prepare-requires-notes"
+  passed=$((passed + 1))
+fi
+
+# Un versionCode que no es un entero no puede nombrar un changelog.
+if bash "$notes_script" "not-a-number" "$notes_source" > "$work_dir/notes-invalid.log" 2>&1; then
+  echo "FAIL notes-prepare-rejects-invalid-version-code: the script accepted a non integer versionCode"
+  failed=$((failed + 1))
+else
+  echo "ok   notes-prepare-rejects-invalid-version-code"
+  passed=$((passed + 1))
+fi
+
+# Un set parcial de locales publicaria la release con notas incompletas: el
+# script falla en vez de publicar la mitad.
+partial_source="$work_dir/metadata-partial/android"
+mkdir -p "$partial_source/en-US/changelogs"
+printf 'v0.83.0\nEnglish notes\n' > "$partial_source/en-US/changelogs/8300.txt"
+if bash "$notes_script" 8300 "$partial_source" > "$work_dir/notes-partial.log" 2>&1; then
+  echo "FAIL notes-prepare-requires-every-locale: the script accepted a metadata directory without the Spanish notes"
+  failed=$((failed + 1))
+else
+  echo "ok   notes-prepare-requires-every-locale"
+  passed=$((passed + 1))
+fi
+
+# Un fallo del script no puede borrar las notas del repositorio.
+if [ ! -f "$notes_source/es/changelogs/8300.txt" ] || [ ! -f "$notes_source/en-US/changelogs/8300.txt" ]; then
+  echo "FAIL notes-prepare-keeps-the-source: a failed run removed the source release notes"
+  failed=$((failed + 1))
+else
+  echo "ok   notes-prepare-keeps-the-source"
+  passed=$((passed + 1))
+fi
+
+# El upload tiene que usar el metadata path armado y no saltarse las notas.
+publish_block="$(job_block android_play_publish)"
+if grep -qF -- "--skip_upload_changelogs" <<<"$publish_block"; then
+  echo "FAIL wiring-publish-uploads-release-notes: android_play_publish skips the release notes"
+  failed=$((failed + 1))
+else
+  echo "ok   wiring-publish-uploads-release-notes"
+  passed=$((passed + 1))
+fi
+
+if ! grep -qF "play-release-notes.sh" <<<"$publish_block"; then
+  echo "FAIL wiring-publish-prepares-the-release-notes: android_play_publish does not prepare the notes"
+  failed=$((failed + 1))
+else
+  echo "ok   wiring-publish-prepares-the-release-notes"
+  passed=$((passed + 1))
+fi
+
+if ! grep -qF -- "--metadata_path" <<<"$publish_block"; then
+  echo "FAIL wiring-publish-uses-the-prepared-notes: android_play_publish does not pass the prepared metadata path"
+  failed=$((failed + 1))
+else
+  echo "ok   wiring-publish-uses-the-prepared-notes"
+  passed=$((passed + 1))
+fi
+
+# El upload tiene que usar el directorio quePreparó el script, no uno fijo.
+if ! grep -qF "steps.play_notes.outputs.notes_root" <<<"$publish_block"; then
+  echo "FAIL wiring-publish-uses-the-prepared-directory: android_play_publish does not use the prepared metadata path"
+  failed=$((failed + 1))
+else
+  echo "ok   wiring-publish-uses-the-prepared-directory"
   passed=$((passed + 1))
 fi
 

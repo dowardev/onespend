@@ -479,8 +479,7 @@ The rule has to be a "Required reviewers" rule with `towardev` in it.
    variable `SSO_CLIENT_ID_NATIVE`: the native client id is **not** the web
    one, and the build fails fast if it is missing instead of silently shipping
    the web client id.
-3. Syncs Capacitor and restores the upload keystore from the secret
-   `PLAY_KEYSTORE_BASE64` into the runner's temporary directory, outside the
+3. Syncs Capacitor and restores the upload keystore from the environment secret `PLAY_KEYSTORE_BASE64` into the runner's temporary directory, outside the repository.
    repository. The keystore is restored **after** the build scripts run, so
    no build script can read it, and it is deleted right after the signing.
 4. Runs `./gradlew bundleRelease` with the signing material, then deletes it.
@@ -510,14 +509,17 @@ always explicit.
 promotion to production is done by hand in Play Console, and it is reviewed
 like any other release decision. There is no automated path to production.
 
-**Required secrets** (Settings > Secrets and variables > Actions > Secrets)
+**Required secrets** (the Play ones are **environment** secrets of
+`production`, the CI ones are repository secrets)
 
 <!-- markdownlint-disable MD013 -->
-| Secret | What it is |
-| --- | --- |
-| `PLAY_SERVICE_ACCOUNT_JSON` | The JSON key of a Google Cloud service account with access to Play Console. Passed to `fastlane supply` through the environment, never as a command-line argument, so it does not end up in the process list. |
-| `PLAY_KEYSTORE_BASE64` | The upload keystore, base64-encoded (`base64 -w0 <keystore>`). |
-| `PLAY_KEYSTORE_PASSWORD` | The password of that keystore. |
+| Secret | Scope | What it is |
+| --- | --- | --- |
+| `PLAY_SERVICE_ACCOUNT_JSON` | environment `production` | The JSON key of a Google Cloud service account with access to Play Console. Passed to `fastlane supply` through the environment, never as a command-line argument, so it does not end up in the process list. |
+| `PLAY_KEYSTORE_BASE64` | environment `production` | The upload keystore, base64-encoded (`base64 -w0 <keystore>`). Only the job that publishes can read it: a repository secret is readable by any job of any ref, including the jobs that run on a pull request. |
+| `PLAY_KEYSTORE_PASSWORD` | environment `production` | The password of that keystore. |
+| `CI_KEYSTORE_BASE64` | repository | A throwaway keystore to sign the bundle that CI builds in a pull request. It is **not** the upload key: Play would reject it. |
+| `CI_KEYSTORE_PASSWORD` | repository | The password of that throwaway keystore. |
 <!-- markdownlint-enable MD013 -->
 
 **Required variables** (Settings > Secrets and variables > Actions > Variables)
@@ -527,6 +529,9 @@ like any other release decision. There is no automated path to production.
 | --- | --- |
 | `SSO_CLIENT_ID_NATIVE` | The SSO client id registered for the custom-scheme redirect `com.dowardev.onespend://auth/callback`. |
 | `PLAY_KEY_ALIAS` | The alias inside the upload keystore. |
+| `PLAY_CI_KEY_ALIAS` | The alias inside the throwaway CI keystore. |
+| `PLAY_CI_KEY_SHA1` | Expected SHA-1 fingerprint of the CI signing certificate. The preflight of the pull request job compares it against the signer of the AAB it builds. |
+| `PLAY_CI_KEY_SHA256` | Expected SHA-256 fingerprint of the CI signing certificate (optional, same check). |
 | `PLAY_UPLOAD_KEY_SHA1` | Expected SHA-1 fingerprint of the upload certificate. The preflight compares it against the signer of the built AAB. |
 | `PLAY_UPLOAD_KEY_SHA256` | Expected SHA-256 fingerprint of the upload certificate (optional, same check). |
 | `PLAY_MIN_VERSION_CODE` | The last `versionCode` already published. The build must be strictly greater; Play rejects anything lower. It is one of the three sources of that floor (see the preflight). |
@@ -543,8 +548,12 @@ them is the most common failure:
 - The **upload key** is the key that signs the AAB you upload. Play checks it
   against the upload certificate registered in Play Console, and rejects the
   upload otherwise (`Your Android App Bundle is signed with the wrong key`).
+- The **CI signing key** is a throwaway key that signs the bundle that CI
+  builds in a pull request. It is not registered in Play: Play would reject
+  it. The pull request job runs the pull request's own code, so the upload
+  key must not be reachable from there.
 
-The keystore used by this job is the **upload key**. The SHA-1 in
+The keystore used by this job is the **upload key**; the pull request job uses the CI key instead. The SHA-1 in
 `PLAY_UPLOAD_KEY_SHA1` must be the fingerprint of the upload certificate shown
 in Play Console > Setup > App signing. If it does not match, the upload fails
 and the fix is to reset the upload key in Play Console and store the new
@@ -712,16 +721,31 @@ is in fact live in open testing. The procedure is:
 F-Droid recipe, its version block and its `AllowedAPKSigningKeys` stay as they
 are.
 
-**Store listing metadata and release notes are NOT uploaded by this job** (yet).
-The shared metadata under `front/android/app/fastlane/metadata/android/` uses
-the locales `en-US` and `es`, and Google Play only accepts `es-ES`, `es-419`
-and `es-US` for a listing. Uploading that directory as-is makes the whole Play
-edit fail, and it would also overwrite the listing that is already published.
-The upload therefore sends the bundle only (`--skip_upload_metadata`,
-`--skip_upload_changelogs`, `--skip_upload_images`,
-`--skip_upload_screenshots`). Release notes per `versionCode` need a
-Play-specific metadata directory with valid locales; until that exists, the
-release notes are written by hand in Play Console.
+**The store listing metadata is NOT uploaded by this job** (yet), but the
+release notes are. The shared metadata under
+`front/android/app/fastlane/metadata/android/` uses the locales `en-US` and
+`es`, and Google Play only accepts `es-ES`, `es-419` and `es-US` for a
+listing. Uploading that directory as-is makes the whole Play edit fail, and it
+would also overwrite the listing that is already published. The upload
+therefore sends the bundle only (`--skip_upload_metadata`,
+`--skip_upload_images`, `--skip_upload_screenshots`).
+
+The release notes travel with the binary, inside the same Play edit. A note
+added to an already published release is discarded by Play, so the notes can
+only arrive together with the upload. The step `Prepare the release notes for
+Play` builds a metadata path of its own with
+`.github/scripts/play-release-notes.sh`: only the changelog of the
+versionCode being published, in the locales Play accepts (`en-US` and
+`es-ES`). The historical changelogs are left out on purpose: their
+versionCodes are already consumed and re-sending them fails the edit. A
+version without a changelog for its versionCode fails the job before the
+upload, instead of publishing a release without notes.
+
+**What this does not fix.** `0.83.0` (versionCode `8300`) was published with
+`--skip_upload_changelogs`, so it has no release notes, and the API refuses
+to add them to a completed release. Those notes have to be written by hand in
+Play Console; every release after this one carries its notes from the
+pipeline.
 
 ---
 

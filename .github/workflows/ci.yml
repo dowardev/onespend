@@ -43,7 +43,7 @@ on:
         required: false
         type: string
       play_validate:
-        description: 'Validate the signed Android bundle against Google Play without publishing (no tag, no release): Play receives it as a draft and consumes its versionCode'
+        description: 'Build the signed Android bundle, validate it locally and verify the Play credential against the live Play API (no upload, no release, no versionCode consumed)'
         required: false
         default: false
         type: boolean
@@ -542,19 +542,22 @@ jobs:
   #
   # El job que publica no puede hacerlo: solo corre bajo una tag de release,
   # y una tag no se corta hasta que el release esta revisado. O sea que el
-  # camino completo (build nativo, cap sync, firma con la upload key,
+  # camino completo (build nativo, cap sync, firma con la key de CI,
   # preflight del artefacto) no se ejercitaba NUNCA hasta la corrida que
   # publica: si algo de ese camino estaba roto, se descubria con la tag ya
   # cortada, con el release a medias.
   #
   # Este job hace exactamente eso y se detiene antes de la API de Play:
-  # construye el AAB, lo firma con la upload key real, y corre el preflight
+  # construye el AAB, lo firma con una key de CI, y corre el preflight
   # completo con el scope 'bundle' (el artefacto se valida, la credencial no:
   # un bundle se puede firmar y verificar sin publicar). Lo que demuestra es
-  # que el artefacto que se subiria es el que se cree: la firma es la que
-  # Play va a comparar (SHA-1 y SHA-256), el versionCode y el package del
-  # bundle son los del package.json, y el material de firma no queda en el
-  # arbol de trabajo.
+  # que el artefacto que se subiria es el que se cree: el versionCode y el
+  # package del bundle son los del package.json, y el material de firma no
+  # queda en el arbol de trabajo.
+  #
+  # La key de CI no es la upload key de Play: este job corre en cada pull
+  # request y ahi el codigo es el del pull request, asi que la upload key
+  # no puede estar disponible aca. Vive en el environment 'production'.
   #
   # El piso de versionCode PUBLISHED no se comprueba aqui: es una pregunta
   # del release (que versionCode esta sirviendo Play), no del artefacto. Lo
@@ -675,17 +678,17 @@ jobs:
             exit 1
           fi
 
-      # La keystore de upload llega como secret (base64) y se materializa
-      # FUERA del worktree, en el directorio temporal del runner.
-      - name: Restore the upload keystore
+      # La keystore de CI llega como secret (base64), fuera del worktree. NO
+      # es la upload key de Play: esa vive en el environment 'production'.
+      - name: Restore the CI signing keystore
         if: steps.scope.outputs.build == 'true'
         env:
-          PLAY_KEYSTORE_BASE64: ${{ secrets.PLAY_KEYSTORE_BASE64 }}
+          CI_KEYSTORE_BASE64: ${{ secrets.CI_KEYSTORE_BASE64 }}
         run: |
           set -euo pipefail
           umask 077
-          keystore_path="$RUNNER_TEMP/onespend-upload.keystore"
-          printf '%s' "$PLAY_KEYSTORE_BASE64" | base64 -d > "$keystore_path"
+          keystore_path="$RUNNER_TEMP/onespend-ci.keystore"
+          printf '%s' "$CI_KEYSTORE_BASE64" | base64 -d > "$keystore_path"
           test -s "$keystore_path"
           chmod 600 "$keystore_path"
 
@@ -693,9 +696,9 @@ jobs:
         if: steps.scope.outputs.build == 'true'
         working-directory: front/android
         env:
-          KEYSTORE_FILE: ${{ runner.temp }}/onespend-upload.keystore
-          KEYSTORE_PASSWORD: ${{ secrets.PLAY_KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ vars.PLAY_KEY_ALIAS }}
+          KEYSTORE_FILE: ${{ runner.temp }}/onespend-ci.keystore
+          KEYSTORE_PASSWORD: ${{ secrets.CI_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ vars.PLAY_CI_KEY_ALIAS }}
         run: ./gradlew bundleRelease --no-daemon
 
       # El material de firma ya no hace falta: se borra antes del preflight,
@@ -704,8 +707,8 @@ jobs:
         if: always() && steps.scope.outputs.build == 'true'
         run: |
           set -euo pipefail
-          rm -f "$RUNNER_TEMP/onespend-upload.keystore"
-          test ! -e "$RUNNER_TEMP/onespend-upload.keystore"
+          rm -f "$RUNNER_TEMP/onespend-ci.keystore"
+          test ! -e "$RUNNER_TEMP/onespend-ci.keystore"
           echo "the signing material is out of the worktree"
 
       # El tag de esta comprobacion es sintetico: sale de la version del
@@ -728,8 +731,10 @@ jobs:
         env:
           PLAY_TAG: ${{ steps.manifest.outputs.tag }}
           PLAY_AAB_PATH: front/android/app/build/outputs/bundle/release/app-release.aab
-          PLAY_EXPECTED_CERT_SHA1: ${{ vars.PLAY_UPLOAD_KEY_SHA1 }}
-          PLAY_EXPECTED_CERT_SHA256: ${{ vars.PLAY_UPLOAD_KEY_SHA256 }}
+          # La firma esperada aca es la de la key de CI, no la de la upload
+          # key de Play: la de Play se comprueba en el job que publica.
+          PLAY_EXPECTED_CERT_SHA1: ${{ vars.PLAY_CI_KEY_SHA1 }}
+          PLAY_EXPECTED_CERT_SHA256: ${{ vars.PLAY_CI_KEY_SHA256 }}
           PLAY_MIN_VERSION_CODE: '0'
           PLAY_PACKAGE_NAME: ${{ vars.PLAY_PACKAGE_NAME || 'com.dowardev.onespend' }}
           PLAY_VERIFY_WITH_PLAY: off
@@ -759,28 +764,20 @@ jobs:
     environment: production
     if: github.event_name == 'workflow_dispatch' && inputs.play_validate == true
     steps:
-      # El camino de upload (credencial -> edits -> bundles.upload -> commit
-      # de la edit) solo se ejercitaba con la tag de release cortada: si
-      # estaba roto, se descubria con el release a medias y la aprobacion
-      # de production ya dada. Este job lo permite antes, con la credencial
-      # real, sin tag y sin crear un release.
+      # La credencial de Play se puede verificar antes de la tag: este job
+      # la prueba contra la API viva (permisos, tracks y piso de versionCode
+      # publicado) y valida el bundle en local, sin tag y sin release.
       #
-      # `fastlane supply --validate_only` sube el bundle para que Play lo
-      # valide y NO crea un release en ningun track: no hay `--track`, ni
-      # `--release_status`, ni commit de la edit. Lo que prueba es
-      # exactamente lo que fallaba antes de la tag: que la credencial tiene
-      # permiso sobre la app, que Play acepta el AAB firmado con la upload
-      # key (la firma es la que Play compara) y que el versionCode esta
-      # disponible.
+      # `fastlane supply --validate_only` es una validacion LOCAL: mira la
+      # firma y el manifest del AAB en la maquina, no sube el bundle a Play,
+      # no consume el versionCode y no crea ningun release.
       #
-      # Ojo: Play consume el versionCode del bundle como draft. Validar un
-      # bundle reserva su versionCode para esa build; el release siguiente
-      # puede seguir usando ese versionCode (Play reemplaza el draft), pero
-      # el numero queda tomado.
+      # Lo que este job NO prueba, y queda para el job que publica: que
+      # Play acepte ESE AAB (su certificate firmante registrado, su
+      # versionCode aceptable). Subir el bundle es lo unico que dispara esas
+      # comprobaciones, y subir consume el versionCode.
       #
-      # Este job es el UNICO que junta la credencial de Play con el camino
-      # de upload. `android_play_bundle` no la mapea: el bundle se valida en
-      # un pull request sin credencial y sin tocar la API.
+      # `android_play_bundle` no mapea la credencial ni la upload key.
       #
       # `environment: production` es la frontera, no una formalidad: la
       # credencial de Play es un secret del environment 'production', no del
@@ -834,7 +831,7 @@ jobs:
             PLAY_PACKAGE_NAME="$PLAY_PACKAGE_NAME" \
             bash .github/scripts/play-publish-preflight.sh
 
-      - name: Validate the bundle against Play without publishing
+      - name: Validate the bundle locally (no upload to Play)
         env:
           SUPPLY_JSON_KEY_DATA: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
           PLAY_PACKAGE_NAME: ${{ vars.PLAY_PACKAGE_NAME || 'com.dowardev.onespend' }}
@@ -1127,6 +1124,8 @@ jobs:
       # La keystore de upload llega como secret (base64) y se materializa
       # FUERA del worktree, en el directorio temporal del runner: ningun paso
       # posterior puede arrastrar el material de firma con el arbol de trabajo.
+      # Ese secret es del environment 'production', no del repositorio: solo
+      # este job puede leerlo.
       #
       # Se restaura DESPUES del build nativo y del sync de Capacitor: durante
       # esos pasos la keystore no existe en disco, asi que ningun script de
@@ -1184,12 +1183,17 @@ jobs:
       # llegan por variable de entorno, no como argumento, para que no
       # aparezcan en la linea de comandos.
       #
-      # La metadata NO se sube en este paso a proposito: el directorio
-      # compartido con F-Droid usa los locales `en-US` y `es`, y Play solo
-      # acepta `es-ES`, `es-419` y `es-US`. Subirla haria fallar la edicion
-      # completa de Play (y ademas pisaria el listing ya publicado). Las
-      # release notes por version quedan para un metadata path propio de
-      # Play; ver DEPLOY.md.
+      # La ficha de la tienda (titulo, descripciones) NO se sube en este paso
+      # a proposito: el directorio compartido con F-Droid usa los locales
+      # `en-US` y `es`, y Play solo acepta `es-ES`, `es-419` y `es-US`.
+      # Subirlo haria fallar la edicion completa de Play (y ademas pisaria el
+      # listing ya publicado).
+      #
+      # Las release notes SI se suben, pero con un metadata path propio que
+      # arma el paso anterior: unicamente el changelog del versionCode que se
+      # publica, con los locales que Play acepta. Las notas tienen que viajar
+      # con el binario en el mismo edit de Play: una release ya publicada
+      # descarta las notas que se le agregan despues.
       # La credencial que fastlane va a consumir se valida aqui, con la misma
       # variable de entorno que usa el upload (`SUPPLY_JSON_KEY_DATA`), y no
       # con la del paso anterior. Asi queda atada a la identidad documentada:
@@ -1213,6 +1217,16 @@ jobs:
             PLAY_EXPECTED_CLIENT_EMAIL="$PLAY_EXPECTED_CLIENT_EMAIL" \
             PLAY_PACKAGE_NAME="$PLAY_PACKAGE_NAME" \
             bash .github/scripts/play-publish-preflight.sh
+
+      - name: Prepare the release notes for Play
+        id: play_notes
+        run: |
+          set -euo pipefail
+          version_code=$(node -p "require('./front/package.json').versionCode")
+          notes_root=$(bash .github/scripts/play-release-notes.sh \
+            "$version_code" \
+            front/android/app/fastlane/metadata/android)
+          echo "notes_root=$notes_root" >> "$GITHUB_OUTPUT"
 
       - name: Upload the bundle to the open testing track
         env:
@@ -1239,15 +1253,20 @@ jobs:
             echo "::error::fastlane is not on the PATH: the Fastlane step did not install it" >&2
             exit 1
           fi
+          notes_root="${{ steps.play_notes.outputs.notes_root }}"
+          if [ -z "$notes_root" ] || [ ! -d "$notes_root" ]; then
+            echo "::error::the release notes were not prepared: '$notes_root' is not a directory" >&2
+            exit 1
+          fi
           fastlane supply \
             --aab front/android/app/build/outputs/bundle/release/app-release.aab \
             --package_name "$PLAY_PACKAGE_NAME" \
             --track beta \
             --version_name "$version_name" \
             --release_status completed \
+            --metadata_path "$notes_root" \
             --skip_upload_apk \
             --skip_upload_metadata \
-            --skip_upload_changelogs \
             --skip_upload_images \
             --skip_upload_screenshots \
             --timeout 600
