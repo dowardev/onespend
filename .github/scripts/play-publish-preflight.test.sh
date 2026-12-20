@@ -650,20 +650,56 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def reply_html(self, code, payload):
+        body = payload.encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "text/html")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
     def do_POST(self):
         length = int(self.headers.get("Content-Length", 0))
         self.rfile.read(length)
-        if MODE == "invalid-grant":
-            self.reply(400, {"error": "invalid_grant"})
+        path = self.path.split("?")[0]
+        if path.endswith("/token"):
+            if MODE == "invalid-grant":
+                self.reply(400, {"error": "invalid_grant"})
+                return
+            self.reply(200, {"access_token": "fake-access-token", "expires_in": 3600})
             return
-        self.reply(200, {"access_token": "fake-access-token", "expires_in": 3600})
+        # POST applications/{pkg}/edits abre el edit del que se leen los
+        # tracks. Si la service account no ve la app, el fallo es aca.
+        if path.endswith("/edits"):
+            if MODE == "forbidden":
+                self.reply(403, {"error": {"message": "the caller does not have permission"}})
+                return
+            if MODE == "not-found":
+                self.reply(404, {"error": {"message": "the application was not found"}})
+                return
+            self.reply(200, {"id": "fake-edit-id", "expiryTimeSeconds": "1797735634"})
+            return
+        self.reply(404, {"error": {"message": "unknown route"}})
+
+    def do_DELETE(self):
+        self.send_response(204)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
 
     def do_GET(self):
+        path = self.path.split("?")[0]
         if MODE == "forbidden":
             self.reply(403, {"error": {"message": "the caller does not have permission"}})
             return
         if MODE == "not-found":
             self.reply(404, {"error": {"message": "the application was not found"}})
+            return
+        # La API v3 no tiene GET applications/{pkg}/tracks: esa ruta responde
+        # 404 con una pagina HTML, no con JSON. Si el probe la usara, el
+        # preflight concluiria que la service account no ve la app cuando en
+        # realidad la ve.
+        if path.endswith("/tracks") and "/edits/" not in path:
+            self.reply_html(404, "<html><body>Error 404 (Not Found)</body></html>")
             return
         codes = "8300" if MODE == "published-8300" else "8200"
         if MODE in ("draft-8400", "halted-8400", "draft-8000"):

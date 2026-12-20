@@ -146,6 +146,58 @@ def version_code_of(entry):
         return None
 
 
+def open_edit(token, package_name, play_api_url, timeout):
+    """Abre un edit de la app y devuelve su id.
+
+    En la API v3 los tracks cuelgan de un edit: no existe un
+    `applications/{packageName}/tracks`, esa ruta responde 404 con una pagina
+    HTML. Leer los tracks por ahi hacia creer que la service account no
+    veia la app cuando en realidad la veia perfecto. Por eso el probe abre
+    un edit primero y los tracks se leen de ahi.
+    """
+    url = "%s/%s/edits" % (play_api_url.rstrip("/"), urllib.parse.quote(package_name))
+    try:
+        response = request_json(
+            url,
+            method="POST",
+            data=b"{}",
+            headers={
+                "Authorization": "Bearer %s" % token,
+                "Content-Type": "application/json",
+            },
+            timeout=timeout,
+        )
+    except ProbeError as error:
+        raise ProbeError(
+            "the service account cannot open an edit on the app %s, so it has no access to it: %s"
+            % (package_name, error)
+        )
+    edit_id = response.get("id")
+    if not edit_id:
+        raise ProbeError(
+            "the Play API did not return an edit id for the app %s: %s"
+            % (package_name, json.dumps(response)[:300])
+        )
+    return edit_id
+
+
+def close_edit(token, package_name, play_api_url, edit_id, timeout):
+    """Cierra el edit. Un edit abierto bloquea los edits siguientes."""
+    url = "%s/%s/edits/%s" % (
+        play_api_url.rstrip("/"),
+        urllib.parse.quote(package_name),
+        edit_id,
+    )
+    request = urllib.request.Request(
+        url, method="DELETE", headers={"Authorization": "Bearer %s" % token}
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout):
+            pass
+    except Exception:
+        pass  # el edit expira solo: no es un fallo del probe
+
+
 def fetch_release_state(token, package_name, play_api_url, timeout):
     """Devuelve (tracks, codes_vivos, codes_reservados).
 
@@ -154,8 +206,18 @@ def fetch_release_state(token, package_name, play_api_url, timeout):
     codes_reservados: versionCodes de releases que no se sirven a los
     usuarios: en draft todavia no se servieron, en halted ya no se sirven.
     """
-    url = "%s/%s/tracks" % (play_api_url.rstrip("/"), urllib.parse.quote(package_name))
-    response = request_json(url, headers={"Authorization": "Bearer %s" % token}, timeout=timeout)
+    edit_id = open_edit(token, package_name, play_api_url, timeout)
+    try:
+        url = "%s/%s/edits/%s/tracks" % (
+            play_api_url.rstrip("/"),
+            urllib.parse.quote(package_name),
+            edit_id,
+        )
+        response = request_json(
+            url, headers={"Authorization": "Bearer %s" % token}, timeout=timeout
+        )
+    finally:
+        close_edit(token, package_name, play_api_url, edit_id, timeout)
     tracks = response.get("tracks") or []
     live_codes = []
     reserved_codes = []
