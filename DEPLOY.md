@@ -488,6 +488,12 @@ The rule has to be a "Required reviewers" rule with `towardev` in it.
    the AAB with `fastlane supply --track beta --release_status completed`.
    Only the bundle is uploaded: the store listing metadata and the release
    notes are left alone (see below).
+7. If the `versionCode` of the tag is already published in Play, the upload
+   is **skipped**: the preflight reports it, the release notes are not
+   uploaded and the upload step does not run. The job still ends green, so a
+   re-run of a tag whose release is already in Play does not break the
+   pipeline. The rest of the release (the server, the web, the GitHub
+   release) is not affected: only the Play upload is skipped.
 
 Fastlane is installed before the build on purpose: if Ruby or the gem cannot
 be installed, the job fails in the first minutes instead of spending the
@@ -574,7 +580,7 @@ to touch the Play API when anything is off:
 | Signature | The signer of the AAB does not match `PLAY_UPLOAD_KEY_SHA1` / `PLAY_UPLOAD_KEY_SHA256`. |
 | Credentials | `PLAY_SERVICE_ACCOUNT_JSON` is missing, is not valid JSON, has no `client_email` / `private_key`, belongs to an account other than `PLAY_EXPECTED_CLIENT_EMAIL`, or carries a private key that is not usable. |
 | Authentication | The credential cannot authenticate against Google: the account is disabled, the key is not the one of that account, or it has no access to the app. |
-| Published state | The live state of Play already holds a `versionCode` greater than or equal to the one being published. |
+| Published state | The live state of Play already holds a `versionCode` greater than or equal to the one being published: the upload is skipped, not failed. |
 | Ambient credentials | Only in the `strict` policy: `GOOGLE_APPLICATION_CREDENTIALS` is set, or there is an Application Default Credentials file in the runner. |
 
 **The published floor comes from three sources, and the live one wins.**
@@ -592,7 +598,7 @@ the three, so neither a variable that was left behind after a release nor a
 tag that was re-run lets a repeated `versionCode` through. The current
 release is excluded from the *history* (it has not been published yet), but
 not from the *live state*: if that `versionCode` is already live, the
-publication is refused.
+publication is skipped instead of being refused.
 
 **The credential is authenticated, not just parsed.**
 `.github/scripts/play-verify-credential.py` signs a JWT with the private key
@@ -754,7 +760,78 @@ so a publication never depends on a second, separate operation.
 
 ---
 
-## 10. Domain Summary
+### The GitHub release with the signed APK (`android_release`)
+
+The `android_release` job publishes the GitHub release of the tag with the
+signed APK as the asset `onespend-X.Y.Z.apk`, the name the F-Droid recipe
+expects.
+
+| | |
+| --- | --- |
+| Runs when | The tag is an exact `vX.Y.Z` **and** the tagged commit is already in `main` (`release_gate.outputs.on_main`). A tag of a branch that only reaches Play does not publish a release of the monorepo. |
+| Approval | `environment: production`, the same human review as the publication to Play. |
+| Signing | The **upload key** of the `production` environment, never the CI key: F-Droid checks the fingerprint of the signer of the binary it downloads. |
+
+What it does, in order:
+
+1. Builds the native app with `pnpm run build:native` and syncs Capacitor,
+   exactly like the Play job.
+2. Restores the upload keystore from the environment secret into the
+   runner's temporary directory, outside the worktree, and refuses to build
+   if `front/android/keystore.properties` exists.
+3. Runs `./gradlew assembleRelease` and deletes the signing material, even
+   when the build fails.
+4. Verifies the SHA-256 fingerprint of the signer of the produced APK
+   against `PLAY_UPLOAD_KEY_SHA256` with `apksigner`. The check happens
+   **before** the release exists: F-Droid refuses a binary whose signer is
+   not the one of the recipe, and a published release that carries it is
+   worse than no release at all.
+5. Takes the body of the release from the entry of the changelog of the
+   monorepo for that version (`.github/scripts/github-release-notes.sh`).
+6. Publishes the release with `gh release`, uploading the APK as
+   `onespend-X.Y.Z.apk`. If the release already exists (a re-run of the same
+   tag), the asset is replaced and the body is refreshed instead of failing.
+
+The body of the release is generated, not written by hand: the entry of the
+changelog is the single source of truth, so the release and the changelog
+cannot tell different stories.
+
+## 10. The release of the monorepo
+
+**One release of the monorepo, one entry in the changelog.** A version is
+released when the web app, the backend, the Android app on Play, the signed
+APK on the GitHub release and the F-Droid build of that version are all
+published. The changelog entry describes that release, so it is written when
+the whole set is out, and not when a single channel is updated.
+
+The order is not arbitrary: each step needs the previous one.
+
+| # | Step | Gate | Produces |
+| --- | --- | --- | --- |
+| 1 | The release commit is integrated into `main` | Human review of the pull request | A commit in `main` |
+| 2 | The tag `vX.Y.Z` is pushed on that commit | The tag is the trigger | `release_gate` marks it `stable_release` and `on_main` |
+| 3 | `backend_deploy` and `frontend_deploy` | `on_main` is true | The server and the web are deployed |
+| 4 | `android_play_publish` | Approval of the `production` environment | The AAB in the open testing track |
+| 5 | `android_release` | Approval of the `production` environment | The GitHub release with the signed APK |
+| 6 | The merge request to `fdroid/fdroiddata` | The upstream metadata | The build in the F-Droid index |
+| 7 | Promotion to production | Manual, in Play Console | The app in the production track of Play |
+
+Steps 3, 4 and 5 run from the same tag, so they are one release and one
+changelog entry. A tag cut from a branch that is not integrated into `main`
+only reaches Play (step 4): that is a **partial** release, it does not get a
+changelog entry of its own, and it consumes a `versionCode`.
+
+**The GitHub release is not a convenience.** The F-Droid recipe resolves the
+binary of the build from it (`releases/download/v%v/onespend-%v.apk`), so
+without the release there is no APK for F-Droid to check, and F-Droid would
+publish a build signed with its own key, which breaks the update
+compatibility with the other channels.
+
+**The promotion to production is manual.** The pipeline only reaches the
+open testing track. Moving a version to production happens in Play Console,
+and that decision is reviewed like any other release decision.
+
+## 11. Domain Summary
 
 | Service                 | Development (default)     | Production                  |
 | ----------------------- | ------------------------- | --------------------------- |
@@ -771,7 +848,7 @@ so a publication never depends on a second, separate operation.
 
 ---
 
-## 11. Setup Script (`setup.sh`)
+## 12. Setup Script (`setup.sh`)
 
 The repo ships `setup.sh`, a deploy/bootstrap helper that walks through
 backend + frontend configuration step by step. It is optional — every step it
