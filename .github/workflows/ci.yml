@@ -43,7 +43,7 @@ on:
         required: false
         type: string
       play_validate:
-        description: 'Validate the signed Android bundle against Google Play without publishing (no tag, no release)'
+        description: 'Validate the signed Android bundle against Google Play without publishing (no tag, no release): Play receives it as a draft and consumes its versionCode'
         required: false
         default: false
         type: boolean
@@ -773,8 +773,8 @@ jobs:
       # key (la firma es la que Play compara) y que el versionCode esta
       # disponible.
       #
-      # Ojo: Play consume el versionCode del bundle como draft. Validar el
-      # 0.82.1/8201 reserva el 8201 para esa build; el release siguiente
+      # Ojo: Play consume el versionCode del bundle como draft. Validar un
+      # bundle reserva su versionCode para esa build; el release siguiente
       # puede seguir usando ese versionCode (Play reemplaza el draft), pero
       # el numero queda tomado.
       #

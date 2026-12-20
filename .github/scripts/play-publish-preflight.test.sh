@@ -952,10 +952,14 @@ job_block() {
 }
 
 # El bloque de un step: desde su "- name:" hasta el "- name:" siguiente.
+# El corte incluye el encabezado del job siguiente: un bloque que se pasa al
+# job vecino puede tomar prestadas sus lineas y dar por cierto un mapeo que
+# este step no tiene.
 step_block() {
   awk -v step="$1" '
     $0 ~ "^      - name: " step "$" { in_step = 1 }
     in_step && /^      - name: / && $0 !~ "^      - name: " step "$" { in_step = 0 }
+    in_step && /^  [a-zA-Z0-9_-]+:/ { in_step = 0 }
     in_step { print }
   ' "$workflow_file"
 }
@@ -1060,6 +1064,40 @@ else
       echo "ok   wiring-bundle-without-production-environment"
       passed=$((passed + 1))
     fi
+
+    # El artifact que consume la validacion manual lo produce este job. El
+    # nombre tiene que llevar el run_id y el path tiene que ser el del AAB
+    # firmado: sin este chequeo, un cambio en cualquiera de los dos
+    # extremos rompe la validacion manual en silencio.
+    upload_step="$(step_block 'Upload the signed bundle for the manual validation')"
+    if [ -z "$upload_step" ]; then
+      echo "FAIL wiring-bundle-uploads-the-artifact: the android_play_bundle job has no upload step for the signed bundle"
+      failed=$((failed + 1))
+    else
+      bundle_upload_case() {
+        local name="$1" expected="$2"
+        if ! grep -qF -- "$expected" <<<"$upload_step"; then
+          echo "FAIL $name: the upload step of the signed bundle does not declare $expected"
+          failed=$((failed + 1))
+          return
+        fi
+        echo "ok   $name"
+        passed=$((passed + 1))
+      }
+
+      bundle_upload_case "wiring-bundle-uploads-the-artifact" "play-aab-\${{ github.run_id }}"
+      bundle_upload_case "wiring-bundle-uploads-the-aab" "front/android/app/build/outputs/bundle/release/app-release.aab"
+
+      # El artifact solo se sube en la corrida manual: en un pull request no
+      # hay quien lo consuma.
+      if grep -qF "github.event_name == 'workflow_dispatch'" <<<"$upload_step"; then
+        echo "ok   wiring-bundle-uploads-on-manual"
+        passed=$((passed + 1))
+      else
+        echo "FAIL wiring-bundle-uploads-on-manual: the signed bundle is uploaded outside the manual run"
+        failed=$((failed + 1))
+      fi
+    fi
   fi
 
   # El job de validacion manual es el UNICO que junta la credencial de Play
@@ -1089,6 +1127,11 @@ else
     validate_mapping_case "wiring-validate-bundle" "play-aab/app-release.aab"
     validate_mapping_case "wiring-validate-manual" "github.event_name == 'workflow_dispatch'"
     validate_mapping_case "wiring-validate-identity" "PLAY_EXPECTED_CLIENT_EMAIL: \${{ vars.PLAY_EXPECTED_CLIENT_EMAIL }}"
+
+    # El artifact que este job baja tiene que ser el mismo que sube el job
+    # que construye el bundle: el nombre compartido es el contrato entre los
+    # dos jobs.
+    validate_mapping_case "wiring-validate-downloads-the-artifact" "play-aab-\${{ github.run_id }}"
 
     # No publica: un release en un track desde la validacion seria una puerta
     # trasera a la publicacion, sin la aprobacion de 'production'.
@@ -1146,6 +1189,23 @@ else
     echo "ok   wiring-credential-requires-production-environment"
     passed=$((passed + 1))
   fi
+
+  # Una validacion manual de Play no toca el servidor ni la web: los
+  # rollbacks no tienen que correr en esa corrida. El guard se introduced con
+  # el job de validacion y sin un chequeo puede caerse en silencio.
+  for rollback_job in rollback_backend rollback_frontend; do
+    rollback_block="$(job_block "$rollback_job")"
+    if [ -z "$rollback_block" ]; then
+      echo "FAIL wiring-rollback-guard-$rollback_job: the workflow has no $rollback_job job"
+      failed=$((failed + 1))
+    elif grep -qF "inputs.play_validate != true" <<<"$rollback_block"; then
+      echo "ok   wiring-rollback-guard-$rollback_job"
+      passed=$((passed + 1))
+    else
+      echo "FAIL wiring-rollback-guard-$rollback_job: the $rollback_job job runs during a manual Play validation"
+      failed=$((failed + 1))
+    fi
+  done
 
   # La documentacion no puede congelar el estado de la publicacion: un
   # versionCode escrito como si fuera el de hoy queda viejo en el primer
