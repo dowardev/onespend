@@ -1108,8 +1108,41 @@ else
     # that F-Droid downloads, so it signs with the upload key of the
     # 'production' environment and it does not ask for that approval in
     # vain: the job that publishes the release is the one that is gated.
-    # The wiring cases of the android_release job are added by the commit
-    # that introduces that job.
+    release_block="$(job_block android_release)"
+    if [ -z "$release_block" ]; then
+      echo "FAIL wiring-release-job: the workflow has no android_release job"
+      failed=$((failed + 1))
+    else
+      release_mapping_case() {
+        local name="$1" expected="$2"
+        if ! grep -qF -- "$expected" <<<"$release_block"; then
+          echo "FAIL $name: the android_release job does not map $expected"
+          failed=$((failed + 1))
+          return
+        fi
+        echo "ok   $name"
+        passed=$((passed + 1))
+      }
+
+      release_mapping_case "wiring-release-environment" "environment: production"
+      release_mapping_case "wiring-release-upload-key" "secrets.PLAY_KEYSTORE_BASE64"
+      release_mapping_case "wiring-release-key-alias" "vars.PLAY_KEY_ALIAS"
+      release_mapping_case "wiring-release-builds-apk" "assembleRelease"
+      release_mapping_case "wiring-release-verifies-the-signature" "verify --print-certs"
+      release_mapping_case "wiring-release-uses-the-notes" "github-release-notes.sh"
+      release_mapping_case "wiring-release-requires-the-release-on-main" "needs.release_gate.outputs.on_main == 'true'"
+      release_mapping_case "wiring-release-asset" "onespend-\$version.apk"
+
+      # The CI key signs a build that is never published: the release that
+      # F-Droid downloads has to carry the upload key.
+      if grep -q "CI_KEYSTORE_BASE64" <<<"$release_block"; then
+        echo "FAIL wiring-release-uses-the-upload-key: the android_release job maps the CI key"
+        failed=$((failed + 1))
+      else
+        echo "ok   wiring-release-uses-the-upload-key"
+        passed=$((passed + 1))
+      fi
+    fi
 
     # The Play upload key must NOT be available in this job: the job runs on
     # every pull request and there the code is the one of the pull request,
