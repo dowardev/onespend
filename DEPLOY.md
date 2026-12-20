@@ -742,10 +742,15 @@ version without a changelog for its versionCode fails the job before the
 upload, instead of publishing a release without notes.
 
 **What this does not fix.** `0.83.0` (versionCode `8300`) was published with
-`--skip_upload_changelogs`, so it has no release notes, and the API refuses
-to add them to a completed release. Those notes have to be written by hand in
-Play Console; every release after this one carries its notes from the
-pipeline.
+`--skip_upload_changelogs`, so the pipeline left it without release notes. The
+Play API can add them afterwards: `edits.tracks.update` on the track that
+holds the release, with the release itself (its `name`, its `versionCodes`,
+its `status`) and its `releaseNotes`. `versionCodes` and `status` belong to
+the release, not to the track. The notes of `0.83.0` were set that way on
+2026-12-20 (`beta`, `es-ES` and `en-US`) and verified with a fresh edit, so
+no binary had to be uploaded again. Keeping the notes in the pipeline is
+still the right thing: there they travel with the binary in the same edit,
+so a publication never depends on a second, separate operation.
 
 ---
 
