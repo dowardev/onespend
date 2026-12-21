@@ -632,6 +632,20 @@ run_case "ambient-credentials-legacy-allow" 0 "ambient Google credentials are pr
 run_case "ambient-credentials-legacy-invalid" 1 "PLAY_FORBID_AMBIENT_CREDENTIALS must be" \
   PLAY_FORBID_AMBIENT_CREDENTIALS="true"
 
+# The explicit new policy wins over the legacy one, whatever the legacy one
+# says: the legacy option only applies when the new policy was not requested.
+run_case "ambient-credentials-new-wins-over-legacy-forbid" 0 "ambient Google credentials are present" \
+  PLAY_AMBIENT_CREDENTIALS="warn" \
+  PLAY_FORBID_AMBIENT_CREDENTIALS="1" \
+  GOOGLE_APPLICATION_CREDENTIALS="$work_dir/ambient.json"
+
+# The same when the legacy value is not even a valid one: the explicit policy
+# makes the legacy option irrelevant, so it cannot fail the preflight.
+run_case "ambient-credentials-new-wins-over-invalid-legacy" 0 "play-publish-preflight: OK" \
+  PLAY_AMBIENT_CREDENTIALS="off" \
+  PLAY_FORBID_AMBIENT_CREDENTIALS="true" \
+  GOOGLE_APPLICATION_CREDENTIALS="$work_dir/ambient.json"
+
 # Off means they are not checked.
 run_case "ambient-credentials-off" 0 "play-publish-preflight: OK" \
   PLAY_AMBIENT_CREDENTIALS="off" \
@@ -1282,6 +1296,11 @@ else
 
       bundle_upload_case "wiring-bundle-uploads-the-artifact" "play-aab-\${{ github.run_id }}"
       bundle_upload_case "wiring-bundle-uploads-the-aab" "front/android/app/build/outputs/bundle/release/app-release.aab"
+
+      # The validation job waits for the approval of the production
+      # environment. A retention of one day would expire the artifact before
+      # that approval arrives, so the retention has to be longer.
+      bundle_upload_case "wiring-bundle-keeps-the-artifact" "retention-days: 7"
 
       # The artifact is only uploaded in the manual run: on a pull request
       # there is nobody to consume it.
