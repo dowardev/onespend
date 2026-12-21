@@ -122,8 +122,9 @@ if [ -z "$PLAY_AMBIENT_CREDENTIALS" ] && [ -n "${PLAY_FORBID_AMBIENT_CREDENTIALS
     *) PLAY_AMBIENT_CREDENTIALS="invalid-legacy-policy" ;;
   esac
 fi
-# Without an explicit policy the preflight fails closed, like it did before
-# the rename.
+# Without an explicit policy the preflight fails closed. This is a change of
+# default: before the rename the default was `warn`, so `warn` has to be
+# requested explicitly to keep the old behaviour.
 PLAY_AMBIENT_CREDENTIALS="${PLAY_AMBIENT_CREDENTIALS:-strict}"
 PLAY_VERIFY_WITH_PLAY="${PLAY_VERIFY_WITH_PLAY:-required}"
 PLAY_PACKAGE_NAME="${PLAY_PACKAGE_NAME:-com.dowardev.onespend}"
