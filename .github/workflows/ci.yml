@@ -770,7 +770,11 @@ jobs:
         with:
           name: play-aab-${{ github.run_id }}
           path: front/android/app/build/outputs/bundle/release/app-release.aab
-          retention-days: 1
+          # The validation job waits for the approval of the production
+          # environment, and that approval can take more than a day. With a
+          # retention of one day the artifact would expire before the job
+          # that needs it is even allowed to start.
+          retention-days: 7
           if-no-files-found: error
 
   # Manual validation of the upload path against the Play API: without tag
