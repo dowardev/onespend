@@ -736,7 +736,9 @@ would also overwrite the listing that is already published. The upload
 therefore sends the bundle only (`--skip_upload_metadata`,
 `--skip_upload_images`, `--skip_upload_screenshots`).
 
-The release notes travel with the binary, inside the same Play edit. The step
+The release notes travel with the binary, inside the same Play edit. The upload
+path only writes the notes of the release it creates: it cannot attach notes to
+a release that is already published. The step
 `Prepare the release notes for Play` builds a metadata path of its own with
 `.github/scripts/play-release-notes.sh`: only the changelog of the
 versionCode being published, in the locales Play accepts (`en-US` and
@@ -747,15 +749,16 @@ upload, instead of publishing a release without notes.
 
 **What this does not fix.** `0.83.0` (versionCode `8300`) was published with
 `--skip_upload_changelogs`, so the pipeline left it without release notes. The
-notes of a release that is already published can still be set afterwards with
-the Play API: `edits.tracks.update` on the track that holds the release, with
-the release itself (its `name`, its `versionCodes`, its `status`) and its
-`releaseNotes`. `versionCodes` and `status` belong to the release, not to the
-track. The notes of `0.83.0` were set that way on 2026-12-20 (`beta`, `es-ES`
-and `en-US`) and verified with a fresh edit, so no binary had to be uploaded
-again. Keeping the notes in the pipeline is still the right thing: there they
-travel with the binary in the same edit, so a publication never depends on a
-second, separate operation.
+API path can write the notes of a release that is already published, which is
+a different operation from the upload:
+`edits.tracks.update` on the track that holds the release, with the release
+itself (its `name`, its `versionCodes`, its `status`) and its `releaseNotes`.
+`versionCodes` and `status` belong to the release, not to the track. The notes
+of `0.83.0` were set that way on 2026-12-20 (`beta`, `es-ES` and `en-US`) and
+verified with a fresh edit, so no binary had to be uploaded again. Keeping the
+notes in the pipeline is still the right thing: there they travel with the
+binary in the same edit, so a publication never depends on a second, separate
+operation.
 
 ---
 
