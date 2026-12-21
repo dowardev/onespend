@@ -1300,7 +1300,7 @@ else
       # The validation job waits for the approval of the production
       # environment. A retention of one day would expire the artifact before
       # that approval arrives, so the retention has to be longer.
-      bundle_upload_case "wiring-bundle-keeps-the-artifact" "retention-days: 7"
+      bundle_upload_case "wiring-bundle-keeps-the-artifact" "retention-days: 30"
 
       # The artifact is only uploaded in the manual run: on a pull request
       # there is nobody to consume it.
