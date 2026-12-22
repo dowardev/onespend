@@ -165,6 +165,20 @@ Current build block:
 | `versionCode` | `8100` (`"versionCode"` in `front/package.json`) |
 | `commit` | `810eee6ba0cfd1187f96388413502e1f51dc4661` — full SHA, never a tag |
 
+The mirror in this repo carries a 0.83.0 (versionCode 8300) block, pinned to
+`32f2a682e394ca4bea002d9905101fcfa7337297`, the commit of the `v0.83.0` tag.
+Its `8300.txt` is 335 characters, under the 500 the metadata spec allows, so
+the notes of this version need no trimming.
+
+**The pin has to be moved when the release lands on `main`.** The commit above
+belongs to the branch that carried the Play publication, and a commit that
+only exists on a side branch becomes unreachable once the branch is deleted:
+the build server clones the pinned revision, so the build fails if it cannot
+reach it. The same re-pin that the 0.82.0 block needed applies here: after
+the release commit is integrated into `main`, replace the `commit` of the
+0.83.0 block with the full SHA of that commit in `main`, and submit the merge
+request upstream with the new pin.
+
 The mirror in this repo carries a 0.82.0 (versionCode 8200) block,
 pinned to `1dcd55738ca5aa340de0b47fa511e2b2a8cf3915`, the commit that holds
 the release notes trimmed to the 500 characters the metadata spec allows. That

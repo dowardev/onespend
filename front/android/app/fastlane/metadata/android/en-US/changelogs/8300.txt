@@ -1,0 +1,4 @@
+v0.83.0
+• Every request the app makes to its own API now carries the DPoP proof, so the app no longer answers 401 on sync, attachments or product images.
+• A second device no longer reverts a newer change made on the server.
+• Editing a supplier, a product or an account keeps the creation date and the metadata the server owns.

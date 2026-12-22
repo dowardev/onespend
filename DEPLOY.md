@@ -422,9 +422,418 @@ every workflow run, pull requests and releases, in the `workflow_scripts` job: i
 that reproduces each failure and asserts the message, the retry count and the
 exit code.
 
+### Google Play Store publishing (open testing)
+
+The `android_play_publish` job publishes the Android App Bundle to **Google
+Play**, in the **open testing** track. It is a separate job from the server
+deploy: it builds its own AAB (the bundle must be signed in the runner, so it
+cannot reuse the frontend artifact) and it uploads with `fastlane supply`.
+
+**When it runs**
+
+<!-- markdownlint-disable MD013 -->
+| Tag | Result |
+| --- | --- |
+| `vX.Y.Z` (exact) | Runs. `release_gate` marks it as `stable_release` and the job uploads to Play. |
+| `vX.Y.Z-alpha.N`, `vX.Y.Z-beta.N`, `vX.Y.Z-rc.N`, `vX.Y.Z-dryrun.N` | Does not run. Prereleases go to F-Droid only; Play accepts one release per version. |
+| Any branch or pull request | Does not run. |
+<!-- markdownlint-enable MD013 -->
+
+The job uses `environment: production`, whose protection requires a review by
+`towardev`. **Nobody publishes without approving that review first** — the
+approval is the human gate, and it happens before the upload, not after.
+
+**Scope of a release tag**
+
+A stable tag drives three jobs: `backend_deploy`, `frontend_deploy` and
+`android_play_publish`. The two server/web deploys only run when the tagged
+commit is already integrated into the default branch: `release_gate` asks the
+GitHub API whether the tagged commit is contained in `main` and publishes the
+answer as its `on_main` output, and both deploy jobs require it.
+
+That gate is what makes a Play-only test possible. A tag cut from a feature
+branch publishes the Android bundle to the open testing track and leaves the
+server and the web untouched. A tag cut from `main` deploys everything, as
+before.
+
+> A Play-only tag still consumes a `versionCode`: Play never releases it, so
+> the next build of that line has to use a higher one.
+
+That protection is a repository setting, not something the workflow file can
+enforce: if the `production` environment has no required reviewer, a release
+tag would upload to Play unattended. Check it with:
+
+```bash
+gh api repos/dowardev/oneSpend/environments/production \
+  --jq '.protection_rules'
+```
+
+The rule has to be a "Required reviewers" rule with `towardev` in it.
+
+**What it does, in order**
+
+1. Checks out the tag (with the full history and the tags), installs JDK 21,
+   Node 26, pnpm 11, the Android SDK (platform 36, build-tools 35.0.0) and
+   Fastlane.
+2. Builds the web assets with `pnpm run build:native`. This requires the
+   variable `SSO_CLIENT_ID_NATIVE`: the native client id is **not** the web
+   one, and the build fails fast if it is missing instead of silently shipping
+   the web client id.
+3. Syncs Capacitor and restores the upload keystore from the environment secret `PLAY_KEYSTORE_BASE64` into the runner's temporary directory, outside the repository.
+   repository. The keystore is restored **after** the build scripts run, so
+   no build script can read it, and it is deleted right after the signing.
+4. Runs `./gradlew bundleRelease` with the signing material, then deletes it.
+5. Runs the Play preflight (see below).
+6. Re-validates the credential that fastlane is about to consume and uploads
+   the AAB with `fastlane supply --track beta --release_status completed`.
+   Only the bundle is uploaded: the store listing metadata and the release
+   notes are left alone (see below).
+7. If the `versionCode` of the tag is already published in Play, the upload
+   is **skipped**: the preflight reports it, the release notes are not
+   uploaded and the upload step does not run. The job still ends green, so a
+   re-run of a tag whose release is already in Play does not break the
+   pipeline. The rest of the release (the server, the web, the GitHub
+   release) is not affected: only the Play upload is skipped.
+
+Fastlane is installed before the build on purpose: if Ruby or the gem cannot
+be installed, the job fails in the first minutes instead of spending the
+whole build compiling a bundle that could not be uploaded.
+
+**Track mapping** (Fastlane Supply / Play API names)
+
+| Supply track | Play Console track |
+| --- | --- |
+| `production` | Production |
+| `beta` | Open testing |
+| `alpha` | Closed testing |
+| `internal` | Internal testing |
+
+The job hardcodes `beta`. Supply's default is `production`, so the track is
+always explicit.
+
+**Promotion to production is manual.** The job only touches open testing. The
+promotion to production is done by hand in Play Console, and it is reviewed
+like any other release decision. There is no automated path to production.
+
+**Required secrets** (the Play ones are **environment** secrets of
+`production`, the CI ones are repository secrets)
+
+<!-- markdownlint-disable MD013 -->
+| Secret | Scope | What it is |
+| --- | --- | --- |
+| `PLAY_SERVICE_ACCOUNT_JSON` | environment `production` | The JSON key of a Google Cloud service account with access to Play Console. Passed to `fastlane supply` through the environment, never as a command-line argument, so it does not end up in the process list. |
+| `PLAY_KEYSTORE_BASE64` | environment `production` | The upload keystore, base64-encoded (`base64 -w0 <keystore>`). Only the job that publishes can read it: a repository secret is readable by any job of any ref, including the jobs that run on a pull request. |
+| `PLAY_KEYSTORE_PASSWORD` | environment `production` | The password of that keystore. |
+| `CI_KEYSTORE_BASE64` | repository | A throwaway keystore to sign the bundle that CI builds in a pull request. It is **not** the upload key: Play would reject it. |
+| `CI_KEYSTORE_PASSWORD` | repository | The password of that throwaway keystore. |
+<!-- markdownlint-enable MD013 -->
+
+**Required variables** (Settings > Secrets and variables > Actions > Variables)
+
+<!-- markdownlint-disable MD013 -->
+| Variable | What it is |
+| --- | --- |
+| `SSO_CLIENT_ID_NATIVE` | The SSO client id registered for the custom-scheme redirect `com.dowardev.onespend://auth/callback`. |
+| `PLAY_KEY_ALIAS` | The alias inside the upload keystore. |
+| `PLAY_CI_KEY_ALIAS` | The alias inside the throwaway CI keystore. |
+| `PLAY_CI_KEY_SHA1` | Expected SHA-1 fingerprint of the CI signing certificate. The preflight of the pull request job compares it against the signer of the AAB it builds. |
+| `PLAY_CI_KEY_SHA256` | Expected SHA-256 fingerprint of the CI signing certificate (optional, same check). |
+| `PLAY_UPLOAD_KEY_SHA1` | Expected SHA-1 fingerprint of the upload certificate. The preflight compares it against the signer of the built AAB. |
+| `PLAY_UPLOAD_KEY_SHA256` | Expected SHA-256 fingerprint of the upload certificate (optional, same check). |
+| `PLAY_MIN_VERSION_CODE` | The last `versionCode` already published. The build must be strictly greater; Play rejects anything lower. It is one of the three sources of that floor (see the preflight). |
+| `PLAY_EXPECTED_CLIENT_EMAIL` | The `client_email` of the service account that is allowed to publish. The preflight refuses to continue if the credential belongs to another account. |
+| `PLAY_PACKAGE_NAME` | Optional. The Play app id (default `com.dowardev.onespend`). It is the app whose tracks are read to know the published state, and the app the built bundle has to belong to. |
+<!-- markdownlint-enable MD013 -->
+
+**App signing key vs upload key** — these are two different keys and mixing
+them is the most common failure:
+
+- The **app signing key** is the key that signs the APK the user installs. If
+  Play App Signing is enabled, Google holds this key and re-signs every
+  upload.
+- The **upload key** is the key that signs the AAB you upload. Play checks it
+  against the upload certificate registered in Play Console, and rejects the
+  upload otherwise (`Your Android App Bundle is signed with the wrong key`).
+- The **CI signing key** is a throwaway key that signs the bundle that CI
+  builds in a pull request. It is not registered in Play: Play would reject
+  it. The pull request job runs the pull request's own code, so the upload
+  key must not be reachable from there.
+
+The keystore used by this job is the **upload key**; the pull request job uses the CI key instead. The SHA-1 in
+`PLAY_UPLOAD_KEY_SHA1` must be the fingerprint of the upload certificate shown
+in Play Console > Setup > App signing. If it does not match, the upload fails
+and the fix is to reset the upload key in Play Console and store the new
+keystore in `PLAY_KEYSTORE_BASE64`.
+
+**The Play preflight**
+
+`.github/scripts/play-publish-preflight.sh` runs before the upload and refuses
+to touch the Play API when anything is off:
+
+| Check | Fails when |
+| --- | --- |
+| Tag | The ref is not an exact `vX.Y.Z`, or the version in `front/package.json` does not match the tag. |
+| `versionCode` | It is not an integer, or it is not strictly greater than the published floor. |
+| Published floor | The `versionCode` is not strictly greater than the floor (see below). |
+| Bundle | The AAB is missing, empty, or not a signed AAB. |
+| Bundle and package agree | The manifest inside the AAB declares a different `versionCode` / version / package than `front/package.json`, or it does not declare the package or the version at all: what would be uploaded is not what was reviewed, and a field that cannot be read is not a field that matches. |
+| Signature | The signer of the AAB does not match `PLAY_UPLOAD_KEY_SHA1` / `PLAY_UPLOAD_KEY_SHA256`. |
+| Credentials | `PLAY_SERVICE_ACCOUNT_JSON` is missing, is not valid JSON, has no `client_email` / `private_key`, belongs to an account other than `PLAY_EXPECTED_CLIENT_EMAIL`, or carries a private key that is not usable. |
+| Authentication | The credential cannot authenticate against Google: the account is disabled, the key is not the one of that account, or it has no access to the app. |
+| Published state | The live state of Play already holds a `versionCode` greater than or equal to the one being published: the upload is skipped, not failed. |
+| Ambient credentials | Only in the `strict` policy: `GOOGLE_APPLICATION_CREDENTIALS` is set, or there is an Application Default Credentials file in the runner. |
+
+**The published floor comes from three sources, and the live one wins.**
+`PLAY_MIN_VERSION_CODE` is the manual one. The second is the release history
+of the repository, read from the tags (`front/package.json` at each older
+release tag, with the same fallback formula the Gradle build uses:
+`major*100000 + minor*100 + patch`). Only the **stable** tags (`vX.Y.Z`)
+count in that history: a prerelease (`alpha`, `beta`, `rc`, `dryrun`) is a
+release for F-Droid, but it never reaches Google Play, so its `versionCode`
+is not part of what Play published and cannot block a valid one. The third
+is the **live state of Play**:
+the preflight authenticates against the API, reads the tracks of the app and
+takes the greatest live `versionCode`. The effective floor is the greatest of
+the three, so neither a variable that was left behind after a release nor a
+tag that was re-run lets a repeated `versionCode` through. The current
+release is excluded from the *history* (it has not been published yet), but
+not from the *live state*: if that `versionCode` is already live, the
+publication is skipped instead of being refused.
+
+**The credential is authenticated, not just parsed.**
+`.github/scripts/play-verify-credential.py` signs a JWT with the private key
+of the service account, exchanges it for an access token at the Google token
+endpoint, and reads the tracks of the app with that token. That proves the
+three things a JSON parse cannot: that the account is enabled, that the key
+still belongs to it, and that it has access to the app. It runs **before the
+native build** (`Verify the Play credential`), so a bad credential fails in
+seconds instead of after a complete build, and it runs again right before the
+upload over the exact variable fastlane consumes. The same call returns the
+live `versionCode` used as the published floor.
+
+**The bundle is the artifact that gets checked.** The manifest of an AAB is a
+protobuf binary, not XML, so the preflight decodes its fields to read the
+`versionCode`, the version and the package that the bundle really carries,
+and compares them with `front/package.json` and with `PLAY_PACKAGE_NAME`. A
+manifest that does not declare the package or the version fails: a field that
+cannot be read is not a field that matches. The build that is uploaded has to
+be the build that was reviewed.
+
+**Ambient credentials are reported, not fatal, by default.** Supply receives
+an explicit credential (`SUPPLY_JSON_KEY_DATA`), and in Supply's code that
+credential has precedence over Application Default Credentials: the ambient
+ones are not used. The default policy (`PLAY_AMBIENT_CREDENTIALS=warn`)
+reports them so they are visible, and the upload step additionally empties
+`GOOGLE_APPLICATION_CREDENTIALS` and isolates `HOME` so no second identity
+can answer for the publication. `strict` restores the blocking behaviour for
+anyone who wants it; `off` skips the check. Any other value is a
+configuration error.
+
+**What the preflight cannot prove.** It authenticates the credential and
+reads the app with it, so it knows that the account is enabled and can see
+the app. It still cannot prove that the account may *upload* (that is the
+Release manager permission, checked by Play at upload time), nor that the
+upload key is the one registered in Play Console: that is answered by the
+setup in Play Console.
+
+The script is environment-driven (`PLAY_TAG`, `PLAY_PACKAGE_JSON`,
+`PLAY_PACKAGE_JSON_REL`, `PLAY_REPO_ROOT`, `PLAY_MIN_VERSION_CODE`,
+`PLAY_AAB_PATH`, `PLAY_EXPECTED_CERT_SHA1`, `PLAY_EXPECTED_CERT_SHA256`,
+`PLAY_SERVICE_ACCOUNT_JSON`, `PLAY_EXPECTED_CLIENT_EMAIL`, `PLAY_KEYTOOL`,
+`PLAY_OPENSSL`, `PLAY_PREFLIGHT_SCOPE`, `PLAY_AMBIENT_CREDENTIALS`,
+`PLAY_VERIFY_WITH_PLAY`, `PLAY_PACKAGE_NAME`, `PLAY_TOKEN_URL`,
+`PLAY_PLAY_API_URL`, `PLAY_NETWORK_TIMEOUT`), so the
+same script runs locally and in CI. It is covered by
+`.github/scripts/play-publish-preflight.test.sh`, which runs in the
+`workflow_scripts` job on every workflow run. In CI a failure also comes out
+as a `::error::` annotation, so it is visible in the run summary and not only
+in the log of the step.
+
+`PLAY_VERIFY_WITH_PLAY` decides whether the credential is authenticated
+against the API: `required` (the default, and what CI sets) or `off`, which
+skips it and is only useful to run the preflight locally without network.
+
+The grammar of the release tags lives in one file,
+`.github/scripts/release-tag.sh`, which the `release_gate` job and the
+preflight both read: if each one carried its own copy of the pattern, the
+gate could select a release that the preflight then rejects, and the failure
+would land on the upload instead of on the gate.
+
+**The credential that publishes is the credential that was checked.** The
+preflight runs once over the bundle, and the upload step runs it again over
+the exact variable fastlane consumes (`SUPPLY_JSON_KEY_DATA`) before the
+upload. If that variable were empty or held another account, the job would
+stop before touching the Play API, instead of letting Supply fall back to
+ambient credentials.
+
+**The signing material never enters the worktree.** The upload keystore is
+restored into the runner's temporary directory, used to sign the bundle, and
+deleted before the preflight and the upload. The cleanup runs even when the
+job fails. The keystore is restored **after** the native build and the
+Capacitor sync, so no build script can read it while it exists on disk. The
+signing variables (`KEYSTORE_FILE`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`) exist
+only in the build step. The job also refuses to build if
+`front/android/keystore.properties` exists: that local file takes precedence
+over the environment variables, so its presence would make the signature
+non-deterministic.
+
+`python3` is a hard requirement of the preflight: it is what reads
+`front/package.json` as JSON, what reads the service account JSON, what
+deduces the published floor from the release history and what reads the
+manifest of the bundle. Without it the preflight says so, instead of failing
+later with a confusing error.
+
+**Bootstrap: the first upload**
+
+The human gate and the first upload are two different things, and the first
+upload is not done by hand in Play Console: the app already exists there.
+What is done by hand is the setup, once:
+
+1. **Upload key.** Play Console > the app > Setup > App signing shows the
+   upload certificate. Its SHA-1 must be the `PLAY_UPLOAD_KEY_SHA1` variable.
+   If the local release keystore is not the registered upload key, reset the
+   upload key in Play Console and store the new one in
+   `PLAY_KEYSTORE_BASE64`.
+2. **Service account.** Create a service account in Google Cloud, grant it
+   the `androidpublisher` role, invite it in Play Console > Users and
+   permissions with the "Release manager" role, then store its JSON key in
+   the `PLAY_SERVICE_ACCOUNT_JSON` secret and its `client_email` in the
+   `PLAY_EXPECTED_CLIENT_EMAIL` variable.
+3. **Testers.** Open testing only reaches the accounts listed in Play Console
+   > Testing > Open testing > Tester list.
+
+After that, the first publication runs like any other: tag `vX.Y.Z`, approve
+the `production` environment review, and watch the run.
+
+**Retries and ambiguous outcomes**
+
+Play commits a release with an edit token: if the runner loses the response
+after Play already committed, CI reports a failed release while the release
+is in fact live in open testing. The procedure is:
+
+1. Check Play Console > Testing > Open testing before retrying. If the
+   `versionCode` of the tag is already there, the release **was** committed:
+   do not retry it.
+2. A retry of the same tag is rejected by Play anyway, because the
+   `versionCode` is already used. The fix-forward is a new release with a
+   higher `versionCode`. `PLAY_MIN_VERSION_CODE` has to be advanced to the
+   `versionCode` that was published; even if it is left behind, the release
+   history of the repository already carries that `versionCode` and the
+   preflight refuses the repeated one.
+3. If the release was **not** committed, the same tag can be re-run once the
+   transient cause is gone. Nothing else in the job is stateful.
+
+**F-Droid is unaffected.** This job does not change `fdroid/` in any way: the
+F-Droid recipe, its version block and its `AllowedAPKSigningKeys` stay as they
+are.
+
+**The store listing metadata is NOT uploaded by this job** (yet), but the
+release notes are. The shared metadata under
+`front/android/app/fastlane/metadata/android/` uses the locales `en-US` and
+`es`, and Google Play only accepts `es-ES`, `es-419` and `es-US` for a
+listing. Uploading that directory as-is makes the whole Play edit fail, and it
+would also overwrite the listing that is already published. The upload
+therefore sends the bundle only (`--skip_upload_metadata`,
+`--skip_upload_images`, `--skip_upload_screenshots`).
+
+The release notes travel with the binary, inside the same Play edit. The upload
+path only writes the notes of the release it creates: it cannot attach notes to
+a release that is already published. The step
+`Prepare the release notes for Play` builds a metadata path of its own with
+`.github/scripts/play-release-notes.sh`: only the changelog of the
+versionCode being published, in the locales Play accepts (`en-US` and
+`es-ES`). The historical changelogs are left out on purpose: their
+versionCodes are already consumed and re-sending them fails the edit. A
+version without a changelog for its versionCode fails the job before the
+upload, instead of publishing a release without notes.
+
+**What this does not fix.** `0.83.0` (versionCode `8300`) was published with
+`--skip_upload_changelogs`, so the pipeline left it without release notes. The
+API path can write the notes of a release that is already published, which is
+a different operation from the upload:
+`edits.tracks.update` on the track that holds the release, with the release
+itself (its `name`, its `versionCodes`, its `status`) and its `releaseNotes`.
+`versionCodes` and `status` belong to the release, not to the track. The notes
+of `0.83.0` were set that way on 2026-12-20 (`beta`, `es-ES` and `en-US`) and
+verified with a fresh edit, so no binary had to be uploaded again. Keeping the
+notes in the pipeline is still the right thing: there they travel with the
+binary in the same edit, so a publication never depends on a second, separate
+operation.
+
 ---
 
-## 10. Domain Summary
+### The GitHub release with the signed APK (`android_release`)
+
+The `android_release` job publishes the GitHub release of the tag with the
+signed APK as the asset `onespend-X.Y.Z.apk`, the name the F-Droid recipe
+expects.
+
+| | |
+| --- | --- |
+| Runs when | The tag is an exact `vX.Y.Z` **and** the tagged commit is already in `main` (`release_gate.outputs.on_main`). A tag of a branch that only reaches Play does not publish a release of the monorepo. |
+| Approval | `environment: production`, the same human review as the publication to Play. |
+| Signing | The **upload key** of the `production` environment, never the CI key: F-Droid checks the fingerprint of the signer of the binary it downloads. |
+
+What it does, in order:
+
+1. Builds the native app with `pnpm run build:native` and syncs Capacitor,
+   exactly like the Play job.
+2. Restores the upload keystore from the environment secret into the
+   runner's temporary directory, outside the worktree, and refuses to build
+   if `front/android/keystore.properties` exists.
+3. Runs `./gradlew assembleRelease` and deletes the signing material, even
+   when the build fails.
+4. Verifies the SHA-256 fingerprint of the signer of the produced APK
+   against `PLAY_UPLOAD_KEY_SHA256` with `apksigner`. The check happens
+   **before** the release exists: F-Droid refuses a binary whose signer is
+   not the one of the recipe, and a published release that carries it is
+   worse than no release at all.
+5. Takes the body of the release from the entry of the changelog of the
+   monorepo for that version (`.github/scripts/github-release-notes.sh`).
+6. Publishes the release with `gh release`, uploading the APK as
+   `onespend-X.Y.Z.apk`. If the release already exists (a re-run of the same
+   tag), the asset is replaced and the body is refreshed instead of failing.
+
+The body of the release is generated, not written by hand: the entry of the
+changelog is the single source of truth, so the release and the changelog
+cannot tell different stories.
+
+## 10. The release of the monorepo
+
+**One release of the monorepo, one entry in the changelog.** A version is
+released when the web app, the backend, the Android app on Play, the signed
+APK on the GitHub release and the F-Droid build of that version are all
+published. The changelog entry describes that release, so it is written when
+the whole set is out, and not when a single channel is updated.
+
+The order is not arbitrary: each step needs the previous one.
+
+| # | Step | Gate | Produces |
+| --- | --- | --- | --- |
+| 1 | The release commit is integrated into `main` | Human review of the pull request | A commit in `main` |
+| 2 | The tag `vX.Y.Z` is pushed on that commit | The tag is the trigger | `release_gate` marks it `stable_release` and `on_main` |
+| 3 | `backend_deploy` and `frontend_deploy` | `on_main` is true | The server and the web are deployed |
+| 4 | `android_play_publish` | Approval of the `production` environment | The AAB in the open testing track |
+| 5 | `android_release` | Approval of the `production` environment | The GitHub release with the signed APK |
+| 6 | The merge request to `fdroid/fdroiddata` | The upstream metadata | The build in the F-Droid index |
+| 7 | Promotion to production | Manual, in Play Console | The app in the production track of Play |
+
+Steps 3, 4 and 5 run from the same tag, so they are one release and one
+changelog entry. A tag cut from a branch that is not integrated into `main`
+only reaches Play (step 4): that is a **partial** release, it does not get a
+changelog entry of its own, and it consumes a `versionCode`.
+
+**The GitHub release is not a convenience.** The F-Droid recipe resolves the
+binary of the build from it (`releases/download/v%v/onespend-%v.apk`), so
+without the release there is no APK for F-Droid to check, and F-Droid would
+publish a build signed with its own key, which breaks the update
+compatibility with the other channels.
+
+**The promotion to production is manual.** The pipeline only reaches the
+open testing track. Moving a version to production happens in Play Console,
+and that decision is reviewed like any other release decision.
+
+## 11. Domain Summary
 
 | Service                 | Development (default)     | Production                  |
 | ----------------------- | ------------------------- | --------------------------- |
@@ -441,7 +850,7 @@ exit code.
 
 ---
 
-## 11. Setup Script (`setup.sh`)
+## 12. Setup Script (`setup.sh`)
 
 The repo ships `setup.sh`, a deploy/bootstrap helper that walks through
 backend + frontend configuration step by step. It is optional — every step it

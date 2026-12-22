@@ -1,22 +1,23 @@
 # ============================================================
 # oneSpend — GitHub Actions
-# Traducido desde el .gitlab-ci.yml original
+# Translated from the original .gitlab-ci.yml
 #
-# DESVIACIÓN DOCUMENTADA (guía, sección 0.1): los jobs de deploy consumen los
-# artifacts de los jobs `build` del mismo pipeline. En GitHub los artifacts no
-# cruzan entre workflows, así que todos los jobs viven en un único workflow.
+# DOCUMENTED DEVIATION (guide, section 0.1): the deploy jobs consume the
+# artifacts of the `build` jobs of the same pipeline. In GitHub the artifacts
+# do not cross between workflows, so every job lives in a single workflow.
 #
-# Mapeo de jobs (nombres idénticos a propósito: son los required checks):
+# Job mapping (identical names on purpose: they are the required checks):
 #   backend_lint, backend_test, frontend_lint, frontend_test, frontend_e2e
 #   backend_build, frontend_build
 #   backend_deploy, frontend_deploy, rollback_backend, rollback_frontend
 #
-# REGLA DE GATING (igual que en GitLab):
+# GATING RULE (the same as in GitLab):
 #   - backend_lint, backend_test, frontend_lint, frontend_test, backend_build,
-#     frontend_build, backend_deploy, frontend_deploy → SOLO tags
-#   - frontend_e2e → merge requests Y tags, y ES gate: bloquea el merge
-#     (dejó de ser allow_failure cuando la app pasó a arrancar sin
-#     configuración de SSO; antes el job fallaba siempre y no marcaba nada)
+#     frontend_build, backend_deploy, frontend_deploy → TAGS ONLY
+#   - frontend_e2e → merge requests AND tags, and it IS a gate: it blocks the
+#     merge (it stopped being allow_failure when the app started running
+#     without SSO configuration; before that the job always failed and
+#     marked nothing)
 #   - rollback_* → manual (workflow_dispatch)
 # ============================================================
 
@@ -42,6 +43,16 @@ on:
         description: 'Tag to roll back to (empty = previous tag computed automatically)'
         required: false
         type: string
+      play_validate:
+        description: 'Build the signed Android bundle, validate it locally and verify the Play credential against the live Play API (no upload, no release, no versionCode consumed)'
+        required: false
+        default: false
+        type: boolean
+      play_state:
+        description: 'Check the Play credential and the live Play state (read only, nothing is uploaded)'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -60,25 +71,73 @@ jobs:
   # STAGE: lint
   # ============================================================
 
-  # Gate de tag semver: las expresiones de GitHub Actions no tienen regex
-  # (no existe `matches()`), asi que el filtro exacto de las tag rules de
-  # GitLab (^vX.Y.Z con prerelease opcional) se evalua aqui en bash.
-  # Salida `release`: 'true' solo para tags semver validas.
+  # Semver tag gate: the GitHub Actions expressions have no regex
+  # (there is no `matches()`), so the exact filter of the GitLab tag rules
+  # (^vX.Y.Z with optional prerelease) is evaluated here in bash.
+  # Output `release`: 'true' only for valid semver tags.
+  # Output `stable_release`: 'true' only for exact vX.Y.Z tags, without
+  # prerelease. Google Play receives one release per version, so the
+  # prereleases are not published there (they are published to F-Droid).
   release_gate:
     name: release_gate
     runs-on: ubuntu-latest
     outputs:
       release: ${{ steps.check.outputs.release }}
+      stable_release: ${{ steps.check.outputs.stable_release }}
+      on_main: ${{ steps.on_main.outputs.on_main }}
     steps:
+      # The gate reads the shared grammar of the release, which lives in the
+      # repository: without a checkout the gate would have nothing to
+      # evaluate the tag with.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
       - id: check
         env:
           TAG: ${{ github.ref_name }}
         run: |
-          if [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc|dryrun)\.[0-9]+)?$ ]]; then
+          # The grammar of the tags lives in a single file, shared with the
+          # Play preflight: if each one carries its own copy, the gate can
+          # select a release that the preflight then rejects, and the
+          # failure shows up in the upload and not in the gate.
+          if bash .github/scripts/release-tag.sh release "$TAG"; then
             echo "release=true" >> "$GITHUB_OUTPUT"
           else
             echo "release=false" >> "$GITHUB_OUTPUT"
           fi
+          if bash .github/scripts/release-tag.sh stable "$TAG"; then
+            echo "stable_release=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "stable_release=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # A tag can point to a commit that is not integrated yet in the
+      # default branch. The production deploys (backend and web) can only
+      # run for an integrated release: a tag from a branch serves to test
+      # the publication on Google Play without moving the server nor the
+      # web.
+      #
+      # The ancestry is answered by the GitHub API and not by the local
+      # history: the gate does a shallow checkout, so with the history
+      # available in the runner the comparison cannot be tested.
+      - id: on_main
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          release_sha=$(git rev-parse HEAD)
+          status=$(curl -fsS \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/compare/$DEFAULT_BRANCH...$release_sha" \
+            | jq -r '.status')
+          case "$status" in
+            behind|identical) echo "on_main=true" >> "$GITHUB_OUTPUT" ;;
+            *) echo "on_main=false" >> "$GITHUB_OUTPUT" ;;
+          esac
+          echo "the tagged commit is $status relative to $DEFAULT_BRANCH"
 
   backend_lint:
     name: backend_lint
@@ -88,16 +147,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # El backend resuelve dowardev/sso-server desde un composer path repository
-      # que apunta al checkout hermano (../../sso/packages/sso-server).
-      # En GitLab se clonaba con CI_JOB_TOKEN; en GitHub GITHUB_TOKEN no cruza
-      # repositorios, pero dowardev/sso es publico, asi que el clone por HTTPS
-      # no necesita ningun PAT.
-      # El checkout queda en <workspace>/../sso, que es la ruta que espera el
-      # path repository (back/ -> ../../sso -> <parent>/sso).
-      # El repositorio sso es publico, asi que se clona por HTTPS sin token:
-      # GITHUB_TOKEN no permite checkout cross-repo, pero al ser publico no
-      # hace falta un PAT. Equivale al clone con CI_JOB_TOKEN de GitLab.
+      # The backend resolves dowardev/sso-server from a composer path
+      # repository that points at the sibling checkout
+      # (../../sso/packages/sso-server).
+      # In GitLab it was cloned with CI_JOB_TOKEN; in GitHub GITHUB_TOKEN does
+      # not cross repositories, but dowardev/sso is public, so the HTTPS
+      # clone does not need any PAT.
+      # The checkout stays at <workspace>/../sso, which is the path the path
+      # repository expects (back/ -> ../../sso -> <parent>/sso).
+      # The sso repository is public, so it is cloned over HTTPS without a
+      # token: GITHUB_TOKEN does not allow cross-repo checkout, but because
+      # it is public no PAT is needed. It is equivalent to the GitLab clone
+      # with CI_JOB_TOKEN.
       - name: Checkout sibling sso repository
         run: |
           rm -rf ../sso
@@ -184,9 +245,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # El repositorio sso es publico, asi que se clona por HTTPS sin token:
-      # GITHUB_TOKEN no permite checkout cross-repo, pero al ser publico no
-      # hace falta un PAT. Equivale al clone con CI_JOB_TOKEN de GitLab.
+      # The sso repository is public, so it is cloned over HTTPS without a
+      # token: GITHUB_TOKEN does not allow cross-repo checkout, but because
+      # it is public no PAT is needed. It is equivalent to the GitLab clone
+      # with CI_JOB_TOKEN.
       - name: Checkout sibling sso repository
         run: |
           rm -rf ../sso
@@ -245,10 +307,10 @@ jobs:
         working-directory: front
         run: pnpm run test:unit
 
-  # Suite Playwright: corre un browser real contra un dev server de vite.
-  # La imagen de GitLab trae los browsers de su propia version de Playwright,
-  # asi que se instala la revision que espera el @playwright/test pinneado.
-  # allow_failure: true en GitLab -> continue-on-error (no es gate).
+  # Playwright suite: it runs a real browser against a vite dev server.
+  # The GitLab image brings the browsers of its own Playwright version, so
+  # the revision expected by the pinned @playwright/test is installed.
+  # allow_failure: true in GitLab -> continue-on-error (it is not a gate).
   frontend_e2e:
     name: frontend_e2e
     runs-on: ubuntu-latest
@@ -295,9 +357,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # El repositorio sso es publico, asi que se clona por HTTPS sin token:
-      # GITHUB_TOKEN no permite checkout cross-repo, pero al ser publico no
-      # hace falta un PAT. Equivale al clone con CI_JOB_TOKEN de GitLab.
+      # The sso repository is public, so it is cloned over HTTPS without a
+      # token: GITHUB_TOKEN does not allow cross-repo checkout, but because
+      # it is public no PAT is needed. It is equivalent to the GitLab clone
+      # with CI_JOB_TOKEN.
       - name: Checkout sibling sso repository
         run: |
           rm -rf ../sso
@@ -381,14 +444,14 @@ jobs:
           retention-days: 1
 
   # ============================================================
-  # STAGE: deploy (solo tags)
+  # STAGE: deploy (tags only)
   # ============================================================
 
   # ============================================================
-  # Preflight SSH: verifica que la llave de CI este autorizada
-  # en el servidor. Corre en paralelo con los builds, asi una
-  # llave caida se detecta en segundos en vez de al final del
-  # deploy, y el error dice exactamente que hacer.
+  # SSH preflight: it verifies that the CI key is authorized on the
+  # server. It runs in parallel with the builds, so a broken key is
+  # detected in seconds instead of at the end of the deploy, and the error
+  # says exactly what to do.
   # ============================================================
   ssh_preflight:
     name: ssh_preflight
@@ -408,39 +471,446 @@ jobs:
           SSH_USER: ${{ vars.SSH_USER }}
         run: bash .github/scripts/ssh-preflight.sh
 
-  # El codigo de los workflows tiene su propio test: el preflight SSH corre
-  # contra un ssh stub que reproduce cada falla posible del servidor, asi que
-  # un cambio en el diagnostico o en los reintentos no llega al release.
+  # The code of the workflows has its own test: the SSH preflight runs
+  # against an ssh stub that reproduces every possible failure of the
+  # server, so a change in the diagnostics or in the retries does not reach
+  # the release.
   workflow_scripts:
     name: workflow_scripts
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
 
+      # The Play preflight test generates a keystore and signs a jar with
+      # keytool/jar/jarsigner, so it needs a JDK.
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
       - name: Test the deploy preflight script
         run: bash .github/scripts/ssh-preflight.test.sh
+
+      - name: Test the Play publish preflight script
+        run: bash .github/scripts/play-publish-preflight.test.sh
+
+      - name: Test the GitHub release notes script
+        run: bash .github/scripts/github-release-notes.test.sh
+
+  # ============================================================
+  # STAGE: play (state and credential, no publishing)
+  # ============================================================
+
+  # The Google Play credential and the real state of the app are verified by
+  # manual dispatch, with the same approval as the publication.
+  #
+  # Reason: the credential check lived only inside the job that uploads to
+  # Play, and that job only runs under a tag. A credential, identity or
+  # versionCode floor problem appeared then for the first time in the run
+  # that publishes: late, with the native build already spent, and with no
+  # room to fix it before touching the Play API.
+  #
+  # This job does NOT publish. It does not reach the Play write API, it does
+  # not compile the bundle and it does not consume any signing secret: it
+  # only verifies the credential and reads the state Play has right now
+  # (live versionCode, reserved versionCode, tracks), and prints it.
+  #
+  # It runs only by manual dispatch and with `environment: production`. The
+  # Play credential is a secret of the 'production' environment, not of the
+  # repository: a job that does not declare that environment does not see it,
+  # and the human approval with its branch policy is the server-side
+  # boundary. That is why this check cannot run on every PR: for that the
+  # credential would have to go back to a repository secret, which stays
+  # available to the whole workflow of any ref.
+  android_play_state:
+    name: android_play_state
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: production
+    if: github.event_name == 'workflow_dispatch' && inputs.play_state == true
+    steps:
+      - uses: actions/checkout@v4
+
+      # The 'credentials' scope does not touch the tag, the version nor the
+      # bundle: only the credential that is going to publish and the real
+      # state of Play.
+      - name: Check the Play credential and the published state
+        env:
+          PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          PLAY_EXPECTED_CLIENT_EMAIL: ${{ vars.PLAY_EXPECTED_CLIENT_EMAIL }}
+          PLAY_PACKAGE_NAME: ${{ vars.PLAY_PACKAGE_NAME || 'com.dowardev.onespend' }}
+          PLAY_VERIFY_WITH_PLAY: required
+          PLAY_PREFLIGHT_SCOPE: credentials
+        run: bash .github/scripts/play-publish-preflight.sh
+
+  # ============================================================
+  # STAGE: play (signed artifact, no publishing)
+  # ============================================================
+
+  # The bundle that Google Play would receive is built and signed on every
+  # pull request that touches the Android release path.
+  #
+  # The job that publishes cannot do it: it only runs under a release tag,
+  # and a tag is not cut until the release has been reviewed. That is, the
+  # whole path (native build, cap sync, signing with the CI key, artifact
+  # preflight) was NEVER exercised until the run that publishes: if
+  # something in that path was broken, it was discovered with the tag
+  # already cut, with the release half done.
+  #
+  # This job does exactly that and stops before the Play API: it builds the
+  # AAB, signs it with a CI key, and runs the full preflight with the
+  # 'bundle' scope (the artifact is validated, the credential is not: a
+  # bundle can be signed and verified without publishing). What it proves is
+  # that the artifact that would be uploaded is the one that is believed: the
+  # versionCode and the package of the bundle are the ones of the
+  # package.json, and the signing material does not stay in the worktree.
+  #
+  # The CI key is not the Play upload key: this job runs on every pull
+  # request and there the code is the one of the pull request, so the upload
+  # key cannot be available here. It lives in the 'production' environment.
+  #
+  # The PUBLISHED versionCode floor is not checked here: it is a question of
+  # the release (which versionCode Play is serving), not of the artifact. The
+  # job that publishes checks it, with the real value of
+  # PLAY_MIN_VERSION_CODE and with the verification against the API.
+  #
+  # It only runs if the pull request touches the release path: a PR that does
+  # not touch the bundle does not pay for the native build.
+  android_play_bundle:
+    name: android_play_bundle
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    if: >-
+      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
+      || (github.event_name == 'workflow_dispatch' && inputs.play_validate == true)
+    steps:
+      # With full history: the preflight deduces the already published
+      # versionCode floor from the release history of the repository, and the
+      # difference with the base of the pull request needs the history.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Decide whether the Android release path changed
+        id: scope
+        run: |
+          set -euo pipefail
+          # The manual validation against Play does not come from a pull
+          # request: it always builds the bundle, because the goal is to
+          # validate the artifact of this ref against the Play API.
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+            echo "the manual Play validation always rebuilds the bundle"
+            exit 0
+          fi
+          base="origin/${{ github.event.pull_request.base.ref }}"
+          if ! git rev-parse --verify --quiet "$base" > /dev/null; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+            echo "the base ref '$base' could not be read: the bundle is rebuilt to be safe"
+            exit 0
+          fi
+          changed=$(git diff --name-only "$base...HEAD")
+          if printf '%s\n' "$changed" | grep -Eq '^(front/android/|front/src/|front/package\.json|front/pnpm-lock\.yaml|\.github/workflows/ci\.yml|\.github/scripts/play-)'; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+            printf 'the Android release path changed in this pull request:\n%s\n' "$changed"
+          else
+            echo "build=false" >> "$GITHUB_OUTPUT"
+            echo "the Android release path did not change in this pull request: the bundle is not rebuilt"
+          fi
+
+      # The native build uses JDK 21, the same as the F-Droid buildserver
+      # (front/mise.toml pins java 21).
+      - uses: actions/setup-java@v4
+        if: steps.scope.outputs.build == 'true'
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: pnpm/action-setup@v4
+        if: steps.scope.outputs.build == 'true'
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - uses: actions/setup-node@v4
+        if: steps.scope.outputs.build == 'true'
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+          cache-dependency-path: front/pnpm-lock.yaml
+
+      # AGP 8.13 requires build-tools 35.0.0 or higher and compileSdk 36.
+      - name: Install the Android SDK
+        if: steps.scope.outputs.build == 'true'
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools platforms;android-36 build-tools;35.0.0'
+
+      - name: Install dependencies
+        if: steps.scope.outputs.build == 'true'
+        working-directory: front
+        run: pnpm install --frozen-lockfile
+
+      # `build:native` (not `build`) because the native SSO client is
+      # different from the web one: the server validates redirect_url by
+      # exact match.
+      - name: Build the native app
+        if: steps.scope.outputs.build == 'true'
+        working-directory: front
+        env:
+          VITE_API_URL: ${{ vars.VITE_API_URL }}
+          VITE_SSO_URL: ${{ vars.VITE_SSO_URL }}
+          VITE_SSO_FRONTEND_URL: ${{ vars.VITE_SSO_FRONTEND_URL }}
+          SSO_CLIENT_ID_NATIVE: ${{ vars.SSO_CLIENT_ID_NATIVE }}
+        run: |
+          if [ -z "$SSO_CLIENT_ID_NATIVE" ]; then
+            echo "::error::SSO_CLIENT_ID_NATIVE is not set: the native build would ship the WEB client id" >&2
+            exit 1
+          fi
+          pnpm run build:native
+
+      - name: Sync the Capacitor project
+        if: steps.scope.outputs.build == 'true'
+        working-directory: front
+        run: npx cap sync android
+
+      # The release signing is resolved through environment variables
+      # (KEYSTORE_FILE / KEYSTORE_PASSWORD / KEY_ALIAS). The local
+      # `front/android/keystore.properties` (gitignored) has priority over
+      # them, so if it were present on the runner the signature would be the
+      # one of that file and not the one of the upload key. In CI it must not
+      # exist: if it exists, the build would not be deterministic.
+      - name: Assert the signing inputs are deterministic
+        if: steps.scope.outputs.build == 'true'
+        run: |
+          set -euo pipefail
+          if [ -f front/android/keystore.properties ]; then
+            echo "::error::front/android/keystore.properties exists and would override the CI signing inputs" >&2
+            exit 1
+          fi
+
+      # The CI keystore arrives as a secret (base64), outside the worktree.
+      # It is NOT the Play upload key: that one lives in the 'production'
+      # environment.
+      - name: Restore the CI signing keystore
+        if: steps.scope.outputs.build == 'true'
+        env:
+          CI_KEYSTORE_BASE64: ${{ secrets.CI_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          keystore_path="$RUNNER_TEMP/onespend-ci.keystore"
+          printf '%s' "$CI_KEYSTORE_BASE64" | base64 -d > "$keystore_path"
+          test -s "$keystore_path"
+          chmod 600 "$keystore_path"
+
+      - name: Build the signed Android App Bundle
+        if: steps.scope.outputs.build == 'true'
+        working-directory: front/android
+        env:
+          KEYSTORE_FILE: ${{ runner.temp }}/onespend-ci.keystore
+          KEYSTORE_PASSWORD: ${{ secrets.CI_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ vars.PLAY_CI_KEY_ALIAS }}
+        run: ./gradlew bundleRelease --no-daemon
+
+      # The signing material is not needed anymore: it is deleted before the
+      # preflight, so that no later step has it on disk.
+      - name: Remove the signing material
+        if: always() && steps.scope.outputs.build == 'true'
+        run: |
+          set -euo pipefail
+          rm -f "$RUNNER_TEMP/onespend-ci.keystore"
+          test ! -e "$RUNNER_TEMP/onespend-ci.keystore"
+          echo "the signing material is out of the worktree"
+
+      # The tag of this check is synthetic: it comes from the version of the
+      # package.json. There is no release yet, but the coherence between the
+      # version of the tag and the one of the package is checked anyway.
+      - name: Read the app version
+        id: manifest
+        if: steps.scope.outputs.build == 'true'
+        working-directory: front
+        run: |
+          version=$(node -p "require('./package.json').version")
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+
+      # Artifact preflight: scope 'bundle' (no credential, no API) with the
+      # verification against Play turned off. The floor is set to 0 on
+      # purpose: the PUBLISHED floor is checked by the job that publishes,
+      # with the real value of PLAY_MIN_VERSION_CODE and with the Play API.
+      - name: Preflight the bundle
+        if: steps.scope.outputs.build == 'true'
+        env:
+          PLAY_TAG: ${{ steps.manifest.outputs.tag }}
+          PLAY_AAB_PATH: front/android/app/build/outputs/bundle/release/app-release.aab
+          # The expected signature here is the one of the CI key, not the
+          # one of the Play upload key: the Play one is checked in the job
+          # that publishes.
+          PLAY_EXPECTED_CERT_SHA1: ${{ vars.PLAY_CI_KEY_SHA1 }}
+          PLAY_EXPECTED_CERT_SHA256: ${{ vars.PLAY_CI_KEY_SHA256 }}
+          PLAY_MIN_VERSION_CODE: '0'
+          PLAY_PACKAGE_NAME: ${{ vars.PLAY_PACKAGE_NAME || 'com.dowardev.onespend' }}
+          PLAY_VERIFY_WITH_PLAY: off
+          PLAY_PREFLIGHT_SCOPE: bundle
+          # This job uses no Play credential at all: it only validates the
+          # signed artifact. The ambient credentials are ignored on
+          # purpose, because the default policy is to block them.
+          PLAY_AMBIENT_CREDENTIALS: off
+        run: bash .github/scripts/play-publish-preflight.sh
+
+      # The signed bundle is handed to the validation job as an artifact.
+      # The artifact is only uploaded in the manual run: on a pull request
+      # there is nobody to consume it and the bundle does not need to stay
+      # published anywhere. The job that publishes does not use it: it builds
+      # its own bundle.
+      - name: Upload the signed bundle for the manual validation
+        if: steps.scope.outputs.build == 'true' && github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: play-aab-${{ github.run_id }}
+          path: front/android/app/build/outputs/bundle/release/app-release.aab
+          # The validation job waits for the approval of the production
+          # environment, and that approval can take more than a day. With a
+          # retention of one day the artifact would expire before the job
+          # that needs it is even allowed to start. Thirty days leaves room
+          # for an approval that takes weeks.
+          retention-days: 30
+          if-no-files-found: error
+
+  # Manual validation of the upload path against the Play API: without tag
+  # and without creating a release. It runs only by manual dispatch.
+  android_play_validate:
+    name: android_play_validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: [android_play_bundle]
+    environment: production
+    if: github.event_name == 'workflow_dispatch' && inputs.play_validate == true
+    steps:
+      # The Play credential can be verified before the tag: this job tests
+      # it against the live API (permissions, tracks and published
+      # versionCode floor) and validates the bundle locally, without tag and
+      # without release.
+      #
+      # `fastlane supply --validate_only` is a LOCAL validation: it looks at
+      # the signature and the manifest of the AAB on the machine, it does not
+      # upload the bundle to Play, it does not consume the versionCode and it
+      # does not create any release.
+      #
+      # What this job does NOT prove, and what stays for the job that
+      # publishes: that Play accepts THAT AAB (its registered signing
+      # certificate, its acceptable versionCode). Uploading the bundle is
+      # the only thing that triggers those checks, and uploading consumes the
+      # versionCode.
+      #
+      # `android_play_bundle` does not map the credential nor the upload key.
+      #
+      # `environment: production` is the boundary, not a formality: the Play
+      # credential is a secret of the 'production' environment, not of the
+      # repository, so this job only sees it after a human approves the
+      # deployment and the branch policy of the environment accepts the ref.
+      # A dispatch from an arbitrary ref does not reach the credential, not
+      # even if its own workflow asks for it.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Download the signed bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: play-aab-${{ github.run_id }}
+          path: play-aab
+
+      # The step that brings Ruby and the step that installs the gem are
+      # separate: a GitHub Action step cannot have 'uses' and 'run' at the
+      # same time, and the whole workflow is invalid if one tries it.
+      - name: Install Fastlane
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.3'
+
+      - name: Install the fastlane gem
+        run: |
+          set -euo pipefail
+          gem install fastlane -v 2.243.0 --no-document
+          fastlane --version
+
+      # The credential is validated with the same preflight as the job that
+      # publishes, so that a failure says whether it is the credential or the
+      # bundle, and not a generic supply error.
+      - name: Verify the upload credential
+        env:
+          SUPPLY_JSON_KEY_DATA: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          PLAY_EXPECTED_CLIENT_EMAIL: ${{ vars.PLAY_EXPECTED_CLIENT_EMAIL }}
+          PLAY_PACKAGE_NAME: ${{ vars.PLAY_PACKAGE_NAME || 'com.dowardev.onespend' }}
+        run: |
+          set -euo pipefail
+          if [ -z "${SUPPLY_JSON_KEY_DATA:-}" ]; then
+            echo "::error::SUPPLY_JSON_KEY_DATA is empty: the validation would fall back to ambient Google credentials" >&2
+            exit 1
+          fi
+          PLAY_PREFLIGHT_SCOPE=credentials \
+            PLAY_VERIFY_WITH_PLAY=required \
+            PLAY_SERVICE_ACCOUNT_JSON="$SUPPLY_JSON_KEY_DATA" \
+            PLAY_EXPECTED_CLIENT_EMAIL="$PLAY_EXPECTED_CLIENT_EMAIL" \
+            PLAY_PACKAGE_NAME="$PLAY_PACKAGE_NAME" \
+            bash .github/scripts/play-publish-preflight.sh
+
+      - name: Validate the bundle locally (no upload to Play)
+        env:
+          SUPPLY_JSON_KEY_DATA: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          PLAY_PACKAGE_NAME: ${{ vars.PLAY_PACKAGE_NAME || 'com.dowardev.onespend' }}
+        run: |
+          set -euo pipefail
+          if [ -z "${SUPPLY_JSON_KEY_DATA:-}" ]; then
+            echo "::error::SUPPLY_JSON_KEY_DATA is empty: the validation would fall back to ambient Google credentials" >&2
+            exit 1
+          fi
+          # No ambient credential can answer for the validation: the
+          # account that validates is the explicit one (SUPPLY_JSON_KEY_DATA),
+          # which in Supply takes precedence over Application Default
+          # Credentials. Isolating HOME and emptying the variable leaves
+          # record that this step has no second identity available.
+          unset GOOGLE_APPLICATION_CREDENTIALS
+          export HOME="$RUNNER_TEMP/play-home"
+          mkdir -p "$HOME"
+          export CLOUDSDK_CONFIG="$HOME/gcloud"
+          version_name=$(node -p "require('./front/package.json').version")
+          test -n "$version_name"
+          if ! command -v fastlane > /dev/null 2>&1; then
+            echo "::error::fastlane is not on the PATH: the Fastlane step did not install it" >&2
+            exit 1
+          fi
+          fastlane supply \
+            --aab play-aab/app-release.aab \
+            --package_name "$PLAY_PACKAGE_NAME" \
+            --version_name "$version_name" \
+            --validate_only \
+            --timeout 600
 
   backend_deploy:
     name: backend_deploy
     runs-on: ubuntu-latest
     needs: [release_gate, backend_build, backend_test]
-    if: startsWith(github.ref, 'refs/tags/v') && needs.release_gate.outputs.release == 'true'
+    if: startsWith(github.ref, 'refs/tags/v') && needs.release_gate.outputs.release == 'true' && needs.release_gate.outputs.on_main == 'true'
     environment: production
     steps:
       - uses: actions/checkout@v4
 
-      # El repositorio sso es publico, asi que se clona por HTTPS sin token:
-      # GITHUB_TOKEN no permite checkout cross-repo, pero al ser publico no
-      # hace falta un PAT. Equivale al clone con CI_JOB_TOKEN de GitLab.
+      # The sso repository is public, so it is cloned over HTTPS without a
+      # token: GITHUB_TOKEN does not allow cross-repo checkout, but because
+      # it is public no PAT is needed. It is equivalent to the GitLab clone
+      # with CI_JOB_TOKEN.
       - name: Checkout sibling sso repository
         run: |
           rm -rf ../sso
           git clone --depth 1 --branch main https://github.com/dowardev/sso.git ../sso
 
-      # GitLab hacia el setup a mano: id_rsa + known_hosts + ~/.ssh/config con
-      # los algoritmos RSA legacy. Se replica igual: la accion
-      # webfactory/ssh-agent no tiene input para known_hosts.
+      # GitLab did the setup by hand: id_rsa + known_hosts + ~/.ssh/config
+      # with the legacy RSA algorithms. It is replicated the same way: the
+      # webfactory/ssh-agent action has no input for known_hosts.
       - name: Set up SSH
         env:
           SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
@@ -502,7 +972,7 @@ jobs:
     name: frontend_deploy
     runs-on: ubuntu-latest
     needs: [release_gate, frontend_build, frontend_test, frontend_lint]
-    if: startsWith(github.ref, 'refs/tags/v') && needs.release_gate.outputs.release == 'true'
+    if: startsWith(github.ref, 'refs/tags/v') && needs.release_gate.outputs.release == 'true' && needs.release_gate.outputs.on_main == 'true'
     environment: production
     steps:
       - uses: actions/checkout@v4
@@ -512,9 +982,9 @@ jobs:
         with:
           name: frontend-bundle
 
-      # GitLab hacia el setup a mano: id_rsa + known_hosts + ~/.ssh/config con
-      # los algoritmos RSA legacy. Se replica igual: la accion
-      # webfactory/ssh-agent no tiene input para known_hosts.
+      # GitLab did the setup by hand: id_rsa + known_hosts + ~/.ssh/config
+      # with the legacy RSA algorithms. It is replicated the same way: the
+      # webfactory/ssh-agent action has no input for known_hosts.
       - name: Set up SSH
         env:
           SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
@@ -547,13 +1017,335 @@ jobs:
           ssh -o ConnectTimeout=60 -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" "cd $DEPLOY_PATH_FRONTEND && tar xzvf dist.tar.gz && rm dist.tar.gz"
 
   # ============================================================
-  # STAGE: rollback (manual en GitLab -> workflow_dispatch)
+  # STAGE: publish (Google Play, only exact vX.Y.Z tags)
   # ============================================================
 
-  rollback_backend:
-    name: rollback_backend
+  # Publishes the signed AAB in the `beta` track of Google Play, which is
+  # Open testing. The promotion to production is NOT part of this job: it
+  # is done by hand and reviewed from Play Console.
+  #
+  # Decisions of the job:
+  #   - Only exact release tags vX.Y.Z (release_gate.stable_release). The
+  #     prereleases are published to F-Droid, not to Play: Play receives one
+  #     release per version.
+  #   - `environment: production` is the human gate: the environment
+  #     requires the review of `dowardev`, so the upload does not happen
+  #     without somebody approving it.
+  #   - The AAB is signed with the upload key registered in Play Console,
+  #     which arrives as a secret. The preflight compares the signer of the
+  #     bundle with the expected fingerprint before touching the Play API.
+  #   - The bundle is signed inside the job (no artifact is reused) because
+  #     the signature depends on the keystore secret.
+  android_play_publish:
+    name: android_play_publish
     runs-on: ubuntu-latest
-    if: github.event_name == 'workflow_dispatch' && (inputs.rollback_target == 'backend' || inputs.rollback_target == 'both')
+    timeout-minutes: 60
+    needs: [release_gate, frontend_test]
+    if: startsWith(github.ref, 'refs/tags/v') && needs.release_gate.outputs.stable_release == 'true'
+    environment: production
+    steps:
+      # With full history: the preflight deduces the last published
+      # versionCode from the release history of the repository, not only from
+      # the manual variable. Without the tags, that floor cannot be deduced.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      # The credential is verified BEFORE compiling.
+      #
+      # Authenticating against the Play API takes seconds: a disabled
+      # account, a key that is no longer the one of that account, or an
+      # account without permission on the app have to fail here, and not
+      # after a full native build. The 'credentials' scope does not touch
+      # the tag, the version nor the bundle: only the credential that is
+      # going to publish.
+      - name: Verify the Play credential
+        env:
+          PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          PLAY_EXPECTED_CLIENT_EMAIL: ${{ vars.PLAY_EXPECTED_CLIENT_EMAIL }}
+          PLAY_PACKAGE_NAME: ${{ vars.PLAY_PACKAGE_NAME || 'com.dowardev.onespend' }}
+          PLAY_VERIFY_WITH_PLAY: required
+          PLAY_PREFLIGHT_SCOPE: credentials
+        run: bash .github/scripts/play-publish-preflight.sh
+
+      # The native build uses JDK 21, the same as the F-Droid buildserver
+      # (front/mise.toml pins java 21).
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+          cache-dependency-path: front/pnpm-lock.yaml
+
+      # AGP 8.13 requires build-tools 35.0.0 or higher and compileSdk 36.
+      - name: Install the Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools platforms;android-36 build-tools;35.0.0'
+
+      - name: Install dependencies
+        working-directory: front
+        run: pnpm install --frozen-lockfile
+
+      # Fastlane >= 2.243 requires Ruby >= 3.3.
+      #
+      # It is installed BEFORE compiling: if Ruby or the gem cannot be
+      # installed, the failure has to come before spending minutes on a
+      # bundle that could not be uploaded.
+      #
+      # The step that brings Ruby and the step that installs the gem are
+      # separate: a GitHub Action step cannot have 'uses' and 'run' at the
+      # same time, and the whole workflow is invalid if one tries it.
+      - name: Install Fastlane
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.3'
+
+      - name: Install the fastlane gem
+        run: |
+          set -euo pipefail
+          gem install fastlane -v 2.243.0 --no-document
+          fastlane --version
+
+      # `build:native` (not `build`) because the native SSO client is
+      # different from the web one: the server validates redirect_url by
+      # exact match.
+      - name: Build the native app
+        working-directory: front
+        env:
+          VITE_API_URL: ${{ vars.VITE_API_URL }}
+          VITE_SSO_URL: ${{ vars.VITE_SSO_URL }}
+          VITE_SSO_FRONTEND_URL: ${{ vars.VITE_SSO_FRONTEND_URL }}
+          SSO_CLIENT_ID_NATIVE: ${{ vars.SSO_CLIENT_ID_NATIVE }}
+        run: |
+          if [ -z "$SSO_CLIENT_ID_NATIVE" ]; then
+            echo "SSO_CLIENT_ID_NATIVE is not set: the native build would ship the WEB client id" >&2
+            exit 1
+          fi
+          pnpm run build:native
+
+      - name: Sync the Capacitor project
+        working-directory: front
+        run: npx cap sync android
+
+      # The release signing is resolved through environment variables
+      # (KEYSTORE_FILE / KEYSTORE_PASSWORD / KEY_ALIAS). The local
+      # `front/android/keystore.properties` (gitignored) has priority over
+      # them, so if it were present on the runner the signature would be the
+      # one of that file and not the one of the upload key. In CI it must not
+      # exist: if it exists, the build would not be deterministic.
+      - name: Assert the signing inputs are deterministic
+        run: |
+          set -euo pipefail
+          if [ -f front/android/keystore.properties ]; then
+            echo "::error::front/android/keystore.properties exists and would override the CI signing inputs" >&2
+            exit 1
+          fi
+
+      # The upload keystore arrives as a secret (base64) and is materialized
+      # OUTSIDE the worktree, in the temporary directory of the runner: no
+      # later step can drag the signing material along with the worktree.
+      # That secret belongs to the 'production' environment, not to the
+      # repository: only this job can read it.
+      #
+      # It is restored AFTER the native build and the Capacitor sync: during
+      # those steps the keystore does not exist on disk, so no build script
+      # can read it nor copy it.
+      - name: Restore the upload keystore
+        env:
+          PLAY_KEYSTORE_BASE64: ${{ secrets.PLAY_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          keystore_path="$RUNNER_TEMP/onespend-upload.keystore"
+          printf '%s' "$PLAY_KEYSTORE_BASE64" | base64 -d > "$keystore_path"
+          test -s "$keystore_path"
+          chmod 600 "$keystore_path"
+          echo "the upload keystore was restored outside the worktree"
+
+      - name: Build the signed Android App Bundle
+        working-directory: front/android
+        env:
+          KEYSTORE_FILE: ${{ runner.temp }}/onespend-upload.keystore
+          KEYSTORE_PASSWORD: ${{ secrets.PLAY_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ vars.PLAY_KEY_ALIAS }}
+        run: ./gradlew bundleRelease --no-daemon
+
+      # The signing material is not needed anymore: it is deleted before the
+      # preflight and the upload, so that no later step has it on disk. The
+      # signing variables do not reach the upload either: they are the
+      # environment of a single step, and here they are cleaned explicitly.
+      - name: Remove the signing material
+        if: always()
+        run: |
+          set -euo pipefail
+          rm -f "$RUNNER_TEMP/onespend-upload.keystore"
+          test ! -e "$RUNNER_TEMP/onespend-upload.keystore"
+          unset KEYSTORE_FILE KEYSTORE_PASSWORD KEY_ALIAS
+          echo "the signing material is out of the worktree and out of the environment"
+
+      # Gate before the Play API: exact tag, coherent version, versionCode
+      # greater than the published one, bundle signed with the expected key
+      # and credentials present.
+      #
+      # The preflight also reports what Play already has: Play does not
+      # reuse a versionCode it already received, so when the release of this
+      # tag is already published the upload has to be skipped instead of
+      # failing the deployment of the rest of the monorepo. The marker below
+      # is what the following steps read.
+      - name: Preflight the Play upload
+        id: publish_preflight
+        env:
+          PLAY_TAG: ${{ github.ref_name }}
+          PLAY_AAB_PATH: front/android/app/build/outputs/bundle/release/app-release.aab
+          PLAY_EXPECTED_CERT_SHA1: ${{ vars.PLAY_UPLOAD_KEY_SHA1 }}
+          PLAY_EXPECTED_CERT_SHA256: ${{ vars.PLAY_UPLOAD_KEY_SHA256 }}
+          PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          PLAY_EXPECTED_CLIENT_EMAIL: ${{ vars.PLAY_EXPECTED_CLIENT_EMAIL }}
+          PLAY_MIN_VERSION_CODE: ${{ vars.PLAY_MIN_VERSION_CODE }}
+          PLAY_PACKAGE_NAME: ${{ vars.PLAY_PACKAGE_NAME || 'com.dowardev.onespend' }}
+          PLAY_VERIFY_WITH_PLAY: required
+        run: |
+          set -euo pipefail
+          preflight_log="$(mktemp)"
+          bash .github/scripts/play-publish-preflight.sh | tee "$preflight_log"
+          status="$(sed -n 's/^PLAY_UPLOAD_STATUS=//p' "$preflight_log" | tail -n 1)"
+          echo "play_upload_status=${status:-pending}" >> "$GITHUB_OUTPUT"
+
+      # `fastlane supply` uploads the bundle to the requested track. The
+      # credentials arrive through an environment variable, not as an
+      # argument, so that they do not appear in the command line.
+      #
+      # The store listing (title, descriptions) is NOT uploaded in this step
+      # on purpose: the directory shared with F-Droid uses the locales
+      # `en-US` and `es`, and Play only accepts `es-ES`, `es-419` and
+      # `es-US`. Uploading it would make the whole Play edit fail (and it
+      # would also overwrite the already published listing).
+      #
+      # The release notes ARE uploaded, but with their own metadata path that
+      # the previous step builds: only the changelog of the versionCode that
+      # is published, with the locales that Play accepts. The notes have to
+      # travel with the binary in the same Play edit: a release that is
+      # already published discards the notes that are added later.
+      # The credential that fastlane is going to consume is validated here,
+      # with the same environment variable that the upload uses
+      # (`SUPPLY_JSON_KEY_DATA`), and not with the one of the previous step.
+      # That way it stays tied to the documented identity: if the credential
+      # is not there, or it is not the expected identity, the job fails
+      # before touching the Play API instead of silently falling back to
+      # Application Default Credentials.
+      - name: Verify the upload credential
+        env:
+          SUPPLY_JSON_KEY_DATA: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          PLAY_EXPECTED_CLIENT_EMAIL: ${{ vars.PLAY_EXPECTED_CLIENT_EMAIL }}
+          PLAY_PACKAGE_NAME: ${{ vars.PLAY_PACKAGE_NAME || 'com.dowardev.onespend' }}
+        run: |
+          set -euo pipefail
+          if [ -z "${SUPPLY_JSON_KEY_DATA:-}" ]; then
+            echo "::error::SUPPLY_JSON_KEY_DATA is empty: the upload would fall back to ambient Google credentials" >&2
+            exit 1
+          fi
+          PLAY_PREFLIGHT_SCOPE=credentials \
+            PLAY_VERIFY_WITH_PLAY=required \
+            PLAY_SERVICE_ACCOUNT_JSON="$SUPPLY_JSON_KEY_DATA" \
+            PLAY_EXPECTED_CLIENT_EMAIL="$PLAY_EXPECTED_CLIENT_EMAIL" \
+            PLAY_PACKAGE_NAME="$PLAY_PACKAGE_NAME" \
+            bash .github/scripts/play-publish-preflight.sh
+
+      - name: Prepare the release notes for Play
+        id: play_notes
+        if: steps.publish_preflight.outputs.play_upload_status != 'already_published'
+        run: |
+          set -euo pipefail
+          version_code=$(node -p "require('./front/package.json').versionCode")
+          notes_root=$(bash .github/scripts/play-release-notes.sh \
+            "$version_code" \
+            front/android/app/fastlane/metadata/android)
+          echo "notes_root=$notes_root" >> "$GITHUB_OUTPUT"
+
+      - name: Upload the bundle to the open testing track
+        if: steps.publish_preflight.outputs.play_upload_status != 'already_published'
+        env:
+          SUPPLY_JSON_KEY_DATA: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          PLAY_PACKAGE_NAME: ${{ vars.PLAY_PACKAGE_NAME || 'com.dowardev.onespend' }}
+        run: |
+          set -euo pipefail
+          if [ -z "${SUPPLY_JSON_KEY_DATA:-}" ]; then
+            echo "::error::SUPPLY_JSON_KEY_DATA is empty: the upload would fall back to ambient Google credentials" >&2
+            exit 1
+          fi
+          # No ambient credential can answer for the publication: the
+          # account that publishes is the explicit one (SUPPLY_JSON_KEY_DATA),
+          # which in Supply takes precedence over Application Default
+          # Credentials. Isolating HOME and emptying the variable leaves
+          # record that this step has no second identity available.
+          unset GOOGLE_APPLICATION_CREDENTIALS
+          export HOME="$RUNNER_TEMP/play-home"
+          mkdir -p "$HOME"
+          export CLOUDSDK_CONFIG="$HOME/gcloud"
+          version_name=$(node -p "require('./front/package.json').version")
+          test -n "$version_name"
+          if ! command -v fastlane > /dev/null 2>&1; then
+            echo "::error::fastlane is not on the PATH: the Fastlane step did not install it" >&2
+            exit 1
+          fi
+          notes_root="${{ steps.play_notes.outputs.notes_root }}"
+          if [ -z "$notes_root" ] || [ ! -d "$notes_root" ]; then
+            echo "::error::the release notes were not prepared: '$notes_root' is not a directory" >&2
+            exit 1
+          fi
+          fastlane supply \
+            --aab front/android/app/build/outputs/bundle/release/app-release.aab \
+            --package_name "$PLAY_PACKAGE_NAME" \
+            --track beta \
+            --version_name "$version_name" \
+            --release_status completed \
+            --metadata_path "$notes_root" \
+            --skip_upload_apk \
+            --skip_upload_metadata \
+            --skip_upload_images \
+            --skip_upload_screenshots \
+            --timeout 600
+
+      # The release of this tag is already published in Google Play: the
+      # upload was skipped and the deployment of the rest of the monorepo
+      # goes on. The job ends in success, and the log says why there was no
+      # upload.
+      - name: Report the skipped upload
+        if: steps.publish_preflight.outputs.play_upload_status == 'already_published'
+        run: |
+          echo "The release of this tag is already published in Google Play: the upload was skipped."
+
+  # ============================================================
+  # STAGE: the GitHub release with the signed APK
+  # ============================================================
+  #
+  # The F-Droid recipe resolves the binary from the GitHub release
+  # (releases/download/v%v/onespend-%v.apk): the release is not a
+  # convenience, it is the source of the APK that F-Droid builds from.
+  #
+  # The job is behind the same approval as the publication to Play: it signs
+  # the build with the upload key, and that key belongs to the 'production'
+  # environment.
+  #
+  # It only runs for a stable tag that is contained in main: the release of
+  # the monorepo is the tag of the commit that is integrated, not the tag of
+  # a branch that only reaches Play.
+  android_release:
+    name: android_release
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    needs: [release_gate, frontend_test, backend_deploy, frontend_deploy, android_play_publish]
+    if: startsWith(github.ref, 'refs/tags/v') && needs.release_gate.outputs.stable_release == 'true' && needs.release_gate.outputs.on_main == 'true'
     environment: production
     steps:
       - uses: actions/checkout@v4
@@ -561,9 +1353,202 @@ jobs:
           fetch-depth: 0
           fetch-tags: true
 
-      # GitLab hacia el setup a mano: id_rsa + known_hosts + ~/.ssh/config con
-      # los algoritmos RSA legacy. Se replica igual: la accion
-      # webfactory/ssh-agent no tiene input para known_hosts.
+      # The native build uses JDK 21, the same as the F-Droid buildserver
+      # (front/mise.toml pins java 21).
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+          cache-dependency-path: front/pnpm-lock.yaml
+
+      # AGP 8.13 requires build-tools 35.0.0 or higher and compileSdk 36.
+      - name: Install the Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools platforms;android-36 build-tools;35.0.0'
+
+      - name: Install dependencies
+        working-directory: front
+        run: pnpm install --frozen-lockfile
+
+      # `build:native` (not `build`) because the native SSO client is
+      # different from the web one: the server validates redirect_url by
+      # exact match.
+      - name: Build the native app
+        working-directory: front
+        env:
+          VITE_API_URL: ${{ vars.VITE_API_URL }}
+          VITE_SSO_URL: ${{ vars.VITE_SSO_URL }}
+          VITE_SSO_FRONTEND_URL: ${{ vars.VITE_SSO_FRONTEND_URL }}
+          SSO_CLIENT_ID_NATIVE: ${{ vars.SSO_CLIENT_ID_NATIVE }}
+        run: |
+          set -euo pipefail
+          if [ -z "$SSO_CLIENT_ID_NATIVE" ]; then
+            echo "::error::SSO_CLIENT_ID_NATIVE is not set: the native build would ship the WEB client id" >&2
+            exit 1
+          fi
+          pnpm run build:native
+
+      - name: Sync the Capacitor project
+        working-directory: front
+        run: npx cap sync android
+
+      # The local `front/android/keystore.properties` (gitignored) has
+      # priority over the environment variables, so if it were present on
+      # the runner the signature would be the one of that file and not the
+      # one of the upload key. In CI it must not exist.
+      - name: Assert the signing inputs are deterministic
+        run: |
+          set -euo pipefail
+          if [ -f front/android/keystore.properties ]; then
+            echo "::error::front/android/keystore.properties exists and would override the CI signing inputs" >&2
+            exit 1
+          fi
+
+      # The upload keystore arrives as a secret of the 'production'
+      # environment and is materialized OUTSIDE the worktree, in the
+      # temporary directory of the runner.
+      - name: Restore the upload keystore
+        env:
+          PLAY_KEYSTORE_BASE64: ${{ secrets.PLAY_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          keystore_path="$RUNNER_TEMP/onespend-upload.keystore"
+          printf '%s' "$PLAY_KEYSTORE_BASE64" | base64 -d > "$keystore_path"
+          test -s "$keystore_path"
+          chmod 600 "$keystore_path"
+          echo "the upload keystore was restored outside the worktree"
+
+      # The APK that the release publishes is signed with the same upload
+      # key as the bundle that reaches Play, and with no other one: F-Droid
+      # checks the fingerprint of the signer of the binary it downloads.
+      - name: Build the signed APK
+        working-directory: front/android
+        env:
+          KEYSTORE_FILE: ${{ runner.temp }}/onespend-upload.keystore
+          KEYSTORE_PASSWORD: ${{ secrets.PLAY_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ vars.PLAY_KEY_ALIAS }}
+        run: ./gradlew assembleRelease --no-daemon
+
+      # The signing material is not needed anymore: it is deleted before
+      # the release exists, so that no later step has it on disk.
+      - name: Remove the signing material
+        if: always()
+        run: |
+          set -euo pipefail
+          rm -f "$RUNNER_TEMP/onespend-upload.keystore"
+          test ! -e "$RUNNER_TEMP/onespend-upload.keystore"
+          unset KEYSTORE_FILE KEYSTORE_PASSWORD KEY_ALIAS
+          echo "the signing material is out of the worktree and out of the environment"
+
+      # The fingerprint of the signer is checked before the release
+      # exists: F-Droid refuses a binary whose signer is not the one of
+      # the recipe, and a release that publishes it is worse than no
+      # release at all.
+      - name: Verify the signature of the APK
+        env:
+          EXPECTED_SHA256: ${{ vars.PLAY_UPLOAD_KEY_SHA256 }}
+        run: |
+          set -euo pipefail
+          apk="front/android/app/build/outputs/apk/release/app-release.apk"
+          test -s "$apk"
+          apksigner="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          test -x "$apksigner"
+          digest="$("$apksigner" verify --print-certs "$apk" | sed -n 's/.*certificate SHA-256 digest: //p' | head -n 1 | tr -d ':' | tr 'A-Z' 'a-z')"
+          expected="$(printf '%s' "$EXPECTED_SHA256" | tr -d ':' | tr 'A-Z' 'a-z')"
+          if [ -z "$digest" ] || [ -z "$expected" ]; then
+            echo "::error::the signature of the APK could not be read" >&2
+            exit 1
+          fi
+          if [ "$digest" != "$expected" ]; then
+            echo "::error::the APK is signed with $digest but the expected upload key is $expected" >&2
+            exit 1
+          fi
+          echo "the APK is signed with the expected upload key"
+
+      # The body of the release is the entry of the changelog of the
+      # monorepo: one release, one entry.
+      - name: Prepare the notes of the release
+        id: release_notes
+        run: |
+          set -euo pipefail
+          version="$(node -p "require('./front/package.json').version")"
+          bash .github/scripts/github-release-notes.sh "$version" CHANGELOG.md > "$RUNNER_TEMP/release-notes.md"
+          test -s "$RUNNER_TEMP/release-notes.md"
+          echo "notes_file=$RUNNER_TEMP/release-notes.md" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      # The release is published with the signed APK as the asset that the
+      # F-Droid recipe downloads. A release that already exists is updated
+      # instead of failing: the tag is the same, and the binary is the
+      # same build of the same commit.
+      #
+      # The existing release is only updated when it belongs to the same
+      # commit: if the tag was moved to another commit, the published asset
+      # would be replaced by a different build and the consumers of the
+      # stable URL would get code that was never released.
+      - name: Publish the release with the signed APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version="${{ steps.release_notes.outputs.version }}"
+          tag="${{ github.ref_name }}"
+          notes_file="${{ steps.release_notes.outputs.notes_file }}"
+          apk="front/android/app/build/outputs/apk/release/app-release.apk"
+          asset="onespend-$version.apk"
+          staged="$RUNNER_TEMP/$asset"
+          cp "$apk" "$staged"
+          if gh release view "$tag" > /dev/null 2>&1; then
+            existing_target="$(gh release view "$tag" --json targetCommitish --jq '.targetCommitish')"
+            if [ "$existing_target" != "$GITHUB_SHA" ]; then
+              echo "::error::the release $tag already exists and belongs to $existing_target, not to $GITHUB_SHA: the published asset would be replaced by a build of another commit" >&2
+              exit 1
+            fi
+            # The published asset is never replaced: the upload of a
+            # replacement removes the existing asset first, and a failed
+            # upload would leave the release without the binary that the
+            # F-Droid recipe downloads.
+            published_assets="$(gh release view "$tag" --json assets --jq '.assets[].name')"
+            if printf '%s\n' "$published_assets" | grep -Fxq "$asset"; then
+              echo "the asset $asset is already published: the existing binary is kept"
+            else
+              gh release upload "$tag" "$staged"
+            fi
+            gh release edit "$tag" --notes-file "$notes_file"
+          else
+            gh release create "$tag" "$staged" --verify-tag --target "$GITHUB_SHA" --title "$tag" --notes-file "$notes_file"
+          fi
+          echo "the release $tag carries the signed APK as $asset"
+
+  # ============================================================
+  # STAGE: rollback (manual in GitLab -> workflow_dispatch)
+  # ============================================================
+
+  rollback_backend:
+    name: rollback_backend
+    runs-on: ubuntu-latest
+    if: github.event_name == 'workflow_dispatch' && inputs.play_validate != true && (inputs.rollback_target == 'backend' || inputs.rollback_target == 'both')
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      # GitLab did the setup by hand: id_rsa + known_hosts + ~/.ssh/config
+      # with the legacy RSA algorithms. It is replicated the same way: the
+      # webfactory/ssh-agent action has no input for known_hosts.
       - name: Set up SSH
         env:
           SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
@@ -598,7 +1583,7 @@ jobs:
           else
             PREVIOUS_TAG=$(git tag --list "v*" --sort=-version:refname | sed -n '2p')
           fi
-          if [ -z "$PREVIOUS_TAG" ]; then echo "No hay tag anterior para rollback"; exit 1; fi
+          if [ -z "$PREVIOUS_TAG" ]; then echo "No previous tag to roll back to"; exit 1; fi
           echo "Rolling back to $PREVIOUS_TAG"
           git checkout "$PREVIOUS_TAG"
           tar -czf /tmp/backend.tar.gz \
@@ -632,7 +1617,7 @@ jobs:
   rollback_frontend:
     name: rollback_frontend
     runs-on: ubuntu-latest
-    if: github.event_name == 'workflow_dispatch' && (inputs.rollback_target == 'frontend' || inputs.rollback_target == 'both')
+    if: github.event_name == 'workflow_dispatch' && inputs.play_validate != true && (inputs.rollback_target == 'frontend' || inputs.rollback_target == 'both')
     environment: production
     steps:
       - uses: actions/checkout@v4
@@ -650,9 +1635,9 @@ jobs:
           cache: pnpm
           cache-dependency-path: front/pnpm-lock.yaml
 
-      # GitLab hacia el setup a mano: id_rsa + known_hosts + ~/.ssh/config con
-      # los algoritmos RSA legacy. Se replica igual: la accion
-      # webfactory/ssh-agent no tiene input para known_hosts.
+      # GitLab did the setup by hand: id_rsa + known_hosts + ~/.ssh/config
+      # with the legacy RSA algorithms. It is replicated the same way: the
+      # webfactory/ssh-agent action has no input for known_hosts.
       - name: Set up SSH
         env:
           SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
@@ -687,7 +1672,7 @@ jobs:
           else
             PREVIOUS_TAG=$(git tag --list "v*" --sort=-version:refname | sed -n '2p')
           fi
-          if [ -z "$PREVIOUS_TAG" ]; then echo "No hay tag anterior para rollback"; exit 1; fi
+          if [ -z "$PREVIOUS_TAG" ]; then echo "No previous tag to roll back to"; exit 1; fi
           echo "Rolling back to $PREVIOUS_TAG"
           git checkout "$PREVIOUS_TAG"
           cd front

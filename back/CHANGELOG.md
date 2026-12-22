@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.83.0] - 2026-12-19
+
 ### Fixed
 - The backend reports a deployment fault when the SSO service channel is not configured: the role resolution runs over `client_credentials`, so a deployment without `SSO_CLIENT_SECRET` logs the fault as critical at boot and the requests that resolve SSO users answer `503` with that message, while the public routes and the health check keep working (GitHub #47).
 - The report of the SSO service channel fault is rate limited to one entry per hour and covers a missing `SSO_CLIENT_ID` as well: the provider boots on every request, so an unrepeated critical entry wrote one line per request and could exhaust the log storage of the deployment. The fault is still reported when the cache is unavailable, because losing the report is worse than writing one more line.
