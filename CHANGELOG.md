@@ -10,6 +10,9 @@ SPDX-License-Identifier: AGPL-3.0-only
 
 ## [v0.83.0] - 2026-12-19
 
+### Added
+- The downloads page now lists the Google Play listing and a new Taptry entry next to F-Droid and Uptodown, so the Android app can be installed from the Play Store or from Taptry without leaving the app. Both entries are enabled and open their public store listing.
+
 ### Changed
 - **`fdroid/com.dowardev.onespend.yml`**: the F-Droid recipe now carries the build block for 0.82.0 (versionCode 8200) pointing at the commit that carries the trimmed 0.82.0 notes. The block is submitted upstream in a merge request instead of waiting for the `checkupdates` bot, so the published build carries the trimmed notes and not the ones at the tag, which are over the metadata limit. The 0.82.0 release notes were also trimmed to the 500 characters the F-Droid metadata spec allows.
 - **`fdroid/com.dowardev.onespend.yml`**: the 0.82.0 build block now pins `1dcd55738ca5aa340de0b47fa511e2b2a8cf3915` instead of `c0b1b439de0bb66b2986a8145d32e696b8673ab4`. Both commits carry the same trimmed notes and the same application code, but the pinned one is reachable from `main`, so the build server can always clone it. The previous pin only existed on a side branch and would have become unreachable once that branch was deleted.
