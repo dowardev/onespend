@@ -1025,6 +1025,91 @@ run_case "bundle-scope-rejects-the-play-api" 1 "does not authenticate against th
   PLAY_EXPECTED_CLIENT_EMAIL="" \
   PLAY_VERIFY_WITH_PLAY="required"
 
+# The 'key' scope validates the signing key of the upload and nothing
+# else: it reads the certificate of an alias of a keystore and compares it
+# with the certificate Play expects. It needs no credential and contacts
+# nothing.
+run_case "key-scope-ok" 0 "play-publish-preflight: OK" \
+  PLAY_PREFLIGHT_SCOPE="key" \
+  PLAY_KEYSTORE_PATH="$keystore" \
+  PLAY_KEYSTORE_PASSWORD="$key_password" \
+  PLAY_KEY_ALIAS="$key_alias" \
+  PLAY_SERVICE_ACCOUNT_JSON="" \
+  PLAY_EXPECTED_CLIENT_EMAIL="" \
+  PLAY_VERIFY_WITH_PLAY="off"
+
+# The key that signs the release has to be the one Play registered: Play
+# rejects any artifact signed with another key.
+run_case "key-scope-wrong-key" 1 "but the expected upload key is" \
+  PLAY_PREFLIGHT_SCOPE="key" \
+  PLAY_KEYSTORE_PATH="$keystore" \
+  PLAY_KEYSTORE_PASSWORD="$key_password" \
+  PLAY_KEY_ALIAS="$key_alias" \
+  PLAY_EXPECTED_CERT_SHA1="AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99"
+
+# The SHA-256 of the certificate is checked too, when it is given.
+run_case "key-scope-wrong-sha256" 1 "the expected certificate is" \
+  PLAY_PREFLIGHT_SCOPE="key" \
+  PLAY_KEYSTORE_PATH="$keystore" \
+  PLAY_KEYSTORE_PASSWORD="$key_password" \
+  PLAY_KEY_ALIAS="$key_alias" \
+  PLAY_EXPECTED_CERT_SHA256="AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99"
+
+# A keystore that is not there cannot be checked.
+run_case "key-scope-missing-keystore" 1 "was not found" \
+  PLAY_PREFLIGHT_SCOPE="key" \
+  PLAY_KEYSTORE_PATH="$work_dir/does-not-exist.jks" \
+  PLAY_KEYSTORE_PASSWORD="$key_password" \
+  PLAY_KEY_ALIAS="$key_alias"
+
+# Without the path there is nothing to open.
+run_case "key-scope-missing-keystore-path" 1 "PLAY_KEYSTORE_PATH is empty" \
+  PLAY_PREFLIGHT_SCOPE="key" \
+  PLAY_KEYSTORE_PATH="" \
+  PLAY_KEYSTORE_PASSWORD="$key_password" \
+  PLAY_KEY_ALIAS="$key_alias"
+
+# Without the password the keystore cannot be opened.
+run_case "key-scope-missing-password" 1 "PLAY_KEYSTORE_PASSWORD is empty" \
+  PLAY_PREFLIGHT_SCOPE="key" \
+  PLAY_KEYSTORE_PATH="$keystore" \
+  PLAY_KEYSTORE_PASSWORD="" \
+  PLAY_KEY_ALIAS="$key_alias"
+
+# Without an alias there is no certificate to read.
+run_case "key-scope-missing-alias" 1 "PLAY_KEY_ALIAS is empty" \
+  PLAY_PREFLIGHT_SCOPE="key" \
+  PLAY_KEYSTORE_PATH="$keystore" \
+  PLAY_KEYSTORE_PASSWORD="$key_password" \
+  PLAY_KEY_ALIAS=""
+
+# An alias that does not exist in the keystore is not a certificate.
+run_case "key-scope-unknown-alias" 1 "could not be read" \
+  PLAY_PREFLIGHT_SCOPE="key" \
+  PLAY_KEYSTORE_PATH="$keystore" \
+  PLAY_KEYSTORE_PASSWORD="$key_password" \
+  PLAY_KEY_ALIAS="does-not-exist"
+
+# Without the expected certificate there is nothing to check the key
+# against.
+run_case "key-scope-missing-expected-cert" 1 "PLAY_EXPECTED_CERT_SHA1 is empty" \
+  PLAY_PREFLIGHT_SCOPE="key" \
+  PLAY_KEYSTORE_PATH="$keystore" \
+  PLAY_KEYSTORE_PASSWORD="$key_password" \
+  PLAY_KEY_ALIAS="$key_alias" \
+  PLAY_EXPECTED_CERT_SHA1=""
+
+# The 'key' scope does not authenticate against the Play API: the
+# credential is not there, and a keystore does not need it.
+run_case "key-scope-rejects-the-play-api" 1 "does not authenticate against the Play API" \
+  PLAY_PREFLIGHT_SCOPE="key" \
+  PLAY_KEYSTORE_PATH="$keystore" \
+  PLAY_KEYSTORE_PASSWORD="$key_password" \
+  PLAY_KEY_ALIAS="$key_alias" \
+  PLAY_SERVICE_ACCOUNT_JSON="" \
+  PLAY_EXPECTED_CLIENT_EMAIL="" \
+  PLAY_VERIFY_WITH_PLAY="required"
+
 # The 'bundle' scope does not print an account identity: it read none.
 bundle_package="$work_dir/package-bundle-without-identity.json"
 make_package_json "$bundle_package" "0.83.0" "8300"
@@ -1278,7 +1363,7 @@ else
     # The name has to carry the run_id and the path has to be the one of the
     # signed AAB: without this check, a change on either end breaks the
     # manual validation silently.
-    upload_step="$(step_block android_play_bundle 'Upload the signed bundle for the manual validation')"
+    upload_step="$(step_block android_play_bundle 'Upload the signed bundle as evidence of the manual run')"
     if [ -z "$upload_step" ]; then
       echo "FAIL wiring-bundle-uploads-the-artifact: the android_play_bundle job has no upload step for the signed bundle"
       failed=$((failed + 1))
@@ -1314,11 +1399,17 @@ else
     fi
   fi
 
-  # The manual validation job is the ONLY one that joins the Play credential
-  # with the upload path. It runs only by manual dispatch, it does not ask
-  # for the 'production' approval and it does not create a release: it
-  # uploads the bundle for Play to validate it (`--validate_only`), without
-  # `--track` nor `--release_status`.
+  # The manual validation job rehearses the publishing side of the release:
+  # it runs only by manual dispatch, it asks for the 'production' approval
+  # and it does not create a release.
+  #
+  # It does NOT upload anything to Play. `fastlane supply --validate_only`
+  # is not a local check: in fastlane 2.243.0 the AAB is uploaded BEFORE
+  # the validation, into an open edit that is validated and never
+  # committed. The bundle of this pipeline is signed with the CI key and
+  # Play only accepts the registered upload key, so that upload could only
+  # fail. These checks keep the job from ever sending the CI bundle to Play
+  # again.
   validate_block="$(job_block android_play_validate)"
   if [ -z "$validate_block" ]; then
     echo "FAIL wiring-validate-job: the workflow has no android_play_validate job"
@@ -1339,15 +1430,39 @@ else
     }
 
     validate_mapping_case "wiring-validate-credentials" "SUPPLY_JSON_KEY_DATA: \${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}"
-    validate_mapping_case "wiring-validate-only" "--validate_only"
-    validate_mapping_case "wiring-validate-bundle" "play-aab/app-release.aab"
     validate_mapping_case "wiring-validate-manual" "github.event_name == 'workflow_dispatch'"
     validate_mapping_case "wiring-validate-identity" "PLAY_EXPECTED_CLIENT_EMAIL: \${{ vars.PLAY_EXPECTED_CLIENT_EMAIL }}"
 
-    # The artifact this job downloads has to be the same one the job that
-    # builds the bundle uploads: the shared name is the contract between the
-    # two jobs.
-    validate_mapping_case "wiring-validate-downloads-the-artifact" "play-aab-\${{ github.run_id }}"
+    # The upload key is checked here, before a tag is cut: Play rejects any
+    # artifact signed with another key, and the certificate of the key that
+    # will sign the release is compared with the one Play expects.
+    validate_mapping_case "wiring-validate-verifies-the-upload-key" "PLAY_EXPECTED_CERT_SHA1: \${{ vars.PLAY_UPLOAD_KEY_SHA1 }}"
+    validate_mapping_case "wiring-validate-reads-the-keystore" "PLAY_KEYSTORE_PATH: \${{ runner.temp }}/onespend-upload.keystore"
+    validate_mapping_case "wiring-validate-keystore-password" "PLAY_KEYSTORE_PASSWORD: \${{ secrets.PLAY_KEYSTORE_PASSWORD }}"
+    validate_mapping_case "wiring-validate-key-scope" "PLAY_PREFLIGHT_SCOPE: key"
+
+    # It never uploads to Play: the rehearsal is done against the live API
+    # and against the keystore, not against an upload. The comments of the
+    # job talk about the upload on purpose, so they are not part of the
+    # check.
+    validate_code="$(grep -vE '^[[:space:]]*#' <<<"$validate_block")"
+    if grep -qE 'fastlane supply|--validate_only' <<<"$validate_code"; then
+      echo "FAIL wiring-validate-does-not-upload-to-play: the android_play_validate job uploads to Play"
+      failed=$((failed + 1))
+    else
+      echo "ok   wiring-validate-does-not-upload-to-play"
+      passed=$((passed + 1))
+    fi
+
+    # And it never consumes the bundle signed with the CI key: that bundle
+    # cannot be sent to Play.
+    if grep -qE 'play-aab/app-release\.aab|play-aab-\$\{\{ github\.run_id \}\}|download-artifact' <<<"$validate_code"; then
+      echo "FAIL wiring-validate-does-not-use-the-ci-bundle: the android_play_validate job consumes the bundle signed with the CI key"
+      failed=$((failed + 1))
+    else
+      echo "ok   wiring-validate-does-not-use-the-ci-bundle"
+      passed=$((passed + 1))
+    fi
 
     # It does not publish: a release in a track from the validation would be
     # a backdoor to publishing, without the 'production' approval.

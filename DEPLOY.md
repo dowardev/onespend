@@ -634,7 +634,10 @@ reads the app with it, so it knows that the account is enabled and can see
 the app. It still cannot prove that the account may *upload* (that is the
 Release manager permission, checked by Play at upload time), nor that the
 upload key is the one registered in Play Console: that is answered by the
-setup in Play Console.
+setup in Play Console. The `key` scope compares the stored keystore with
+the expected fingerprint (`PLAY_UPLOAD_KEY_SHA1`), which is a copy of what
+Play Console shows: it proves that the stored keystore did not change, not
+that Play still holds that same certificate.
 
 The script is environment-driven (`PLAY_TAG`, `PLAY_PACKAGE_JSON`,
 `PLAY_PACKAGE_JSON_REL`, `PLAY_REPO_ROOT`, `PLAY_MIN_VERSION_CODE`,
@@ -642,7 +645,8 @@ The script is environment-driven (`PLAY_TAG`, `PLAY_PACKAGE_JSON`,
 `PLAY_SERVICE_ACCOUNT_JSON`, `PLAY_EXPECTED_CLIENT_EMAIL`, `PLAY_KEYTOOL`,
 `PLAY_OPENSSL`, `PLAY_PREFLIGHT_SCOPE`, `PLAY_AMBIENT_CREDENTIALS`,
 `PLAY_VERIFY_WITH_PLAY`, `PLAY_PACKAGE_NAME`, `PLAY_TOKEN_URL`,
-`PLAY_PLAY_API_URL`, `PLAY_NETWORK_TIMEOUT`), so the
+`PLAY_PLAY_API_URL`, `PLAY_NETWORK_TIMEOUT`, `PLAY_KEYSTORE_PATH`,
+`PLAY_KEYSTORE_PASSWORD`, `PLAY_KEY_ALIAS`), so the
 same script runs locally and in CI. It is covered by
 `.github/scripts/play-publish-preflight.test.sh`, which runs in the
 `workflow_scripts` job on every workflow run. In CI a failure also comes out
@@ -652,6 +656,44 @@ in the log of the step.
 `PLAY_VERIFY_WITH_PLAY` decides whether the credential is authenticated
 against the API: `required` (the default, and what CI sets) or `off`, which
 skips it and is only useful to run the preflight locally without network.
+
+**The preflight has four scopes.** The same script proves different things
+depending on what the caller needs:
+
+| Scope | What it checks | What it does not check |
+| --- | --- | --- |
+| `full` (default) | Everything: tag, version, `versionCode` floor, bundle, signer, credential and live state of Play. | — |
+| `credentials` | Only the credential: it authenticates against the live API and reads the tracks of the app. | The bundle: it does not exist yet when the credential is checked. |
+| `bundle` | Only the artifact: tag, version, manifest of the bundle and its signer. | The credential: a pull request does not have it and does not need it. |
+| `key` | Only the signing key: the certificate of an alias of a keystore, compared with the one Play expects. | Everything else: it contacts nothing and needs no credential. |
+
+`bundle` and `key` do not authenticate against the Play API. A caller that
+asks for that verification with one of them gets an error instead of a
+silently skipped check: `the bundle scope does not authenticate against the
+Play API: set PLAY_VERIFY_WITH_PLAY=off`.
+
+**The manual validation job (`android_play_validate`).** It runs only by
+manual dispatch (`play_validate: true`), it asks for the `production`
+approval like the job that publishes, and it checks two things:
+
+1. the Play credential, against the live API (`credentials` scope);
+2. the upload key, against the certificate Play expects (`key` scope): the
+   keystore is restored outside the worktree, the certificate of its alias
+   is compared with `PLAY_UPLOAD_KEY_SHA1` / `PLAY_UPLOAD_KEY_SHA256`, and
+   the keystore is deleted again.
+
+It does **not** upload a bundle to Play, and that is not a detail of the
+implementation: `fastlane supply --validate_only` is not a local check. In
+fastlane 2.243.0 the AAB is uploaded **before** the validation, into an edit
+that is validated and never committed. The bundle that this pipeline builds
+is signed with the **CI key**, and Play only accepts the registered upload
+key, so that upload could only fail with `The Android App Bundle was signed
+with the wrong key`. The check that Play accepts the artifact stays in the
+job that publishes (`android_play_publish`), which builds the bundle with
+the upload key and uploads it.
+
+The password of the keystore is read from the environment by `keytool`
+(`-storepass:env`), so it never appears in the command line.
 
 The grammar of the release tags lives in one file,
 `.github/scripts/release-tag.sh`, which the `release_gate` job and the
