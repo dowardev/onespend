@@ -814,6 +814,7 @@ expects.
 | --- | --- |
 | Runs when | The tag is an exact `vX.Y.Z` **and** the tagged commit is already in `main` (`release_gate.outputs.on_main`). A tag of a branch that only reaches Play does not publish a release of the monorepo. |
 | Approval | `environment: production`, the same human review as the publication to Play. |
+| Token | The token of the workflow with `permissions: contents: write` for this job. The workflow declares `contents: read` at the top level, and the releases API rejects a token that can only read with 403 "Resource not accessible by integration", after the native build and the signature are already spent. |
 | Signing | The **upload key** of the `production` environment, never the CI key: F-Droid checks the fingerprint of the signer of the binary it downloads. |
 
 What it does, in order:
@@ -833,8 +834,11 @@ What it does, in order:
 5. Takes the body of the release from the entry of the changelog of the
    monorepo for that version (`.github/scripts/github-release-notes.sh`).
 6. Publishes the release with `gh release`, uploading the APK as
-   `onespend-X.Y.Z.apk`. If the release already exists (a re-run of the same
-   tag), the asset is replaced and the body is refreshed instead of failing.
+   `onespend-X.Y.Z.apk`. If the release already exists, the published asset
+   is kept and the body is refreshed instead of failing: replacing the
+   asset removes it first, and a failed upload would leave the release
+   without the binary that the F-Droid recipe downloads. A release that
+   belongs to another commit is not touched at all.
 
 The body of the release is generated, not written by hand: the entry of the
 changelog is the single source of truth, so the release and the changelog
