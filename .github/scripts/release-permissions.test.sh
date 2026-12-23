@@ -48,14 +48,29 @@ fi
 
 release_block="$(job_block android_release)"
 
+# The scopes a job asks for write access to, without the contents of the
+# repository: the release job only publishes the release.
+other_write_scopes() {
+  grep -E '^      [a-z-]+: write$' <<<"$1" | grep -vE '^      contents: write$' || true
+}
+
 check "the job android_release declares its own permissions" \
   grep -qE '^    permissions:' <<<"$release_block"
 
 check "the job android_release can write the contents of the repository" \
   grep -qE '^      contents: write$' <<<"$release_block"
 
+# The guard itself is checked with a block that asks for a scope the job does
+# not need: a guard that cannot see it would report success anyway.
+fake_block="    permissions:
+      contents: write
+      packages: write"
+
+check "the guard detects a write scope that the job does not need" \
+  test -n "$(other_write_scopes "$fake_block")"
+
 check "the job android_release does not ask for the write access of the other scopes" \
-  bash -c '! grep -qE "^      [a-z-]+: write$" <<<"$1" | grep -qv "^      contents: write$"' _ "$release_block"
+  test -z "$(other_write_scopes "$release_block")"
 
 # The job that reads the state of Google Play does not write anything in the
 # repository: it keeps the read access of the workflow.
