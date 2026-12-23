@@ -422,6 +422,29 @@ every workflow run, pull requests and releases, in the `workflow_scripts` job: i
 that reproduces each failure and asserts the message, the retry count and the
 exit code.
 
+### Post-deploy smoke check
+
+The script `.github/scripts/post-deploy-smoke.sh` checks that what the
+deployment published actually answers. It asserts only the services the
+deployment declared: a service with no URL is reported as skipped instead of
+failing the check.
+
+| Service | Check | When it is skipped |
+| --- | --- | --- |
+| SSO | `GET {VITE_SSO_URL}/settings/public` (read-only route) | `VITE_SSO_URL` is empty |
+| Backend | `GET {VITE_API_URL}/up` (health route) | `VITE_API_URL` is empty |
+
+The SSO is probed on a read-only route: the check never writes data on the
+server. The published bundle is inspected too, to confirm that it carries the
+URL of the SSO it was built for.
+
+A service that does not answer makes the check fail. The check does **not**
+roll back: undoing the deploy stays a manual decision, through the
+`rollback_backend` and `rollback_frontend` jobs.
+
+The check lives in `.github/scripts/post-deploy-smoke.sh` and it is covered by
+`.github/scripts/post-deploy-smoke.test.sh`.
+
 ### Google Play Store publishing (open testing)
 
 The `android_play_publish` job publishes the Android App Bundle to **Google

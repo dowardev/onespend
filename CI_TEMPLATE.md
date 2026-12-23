@@ -468,6 +468,23 @@ Antes de cualquier build, el job `ssh_preflight` ejecuta este script. Clasifica 
 
 ---
 
+## Post-deploy smoke check (`.github/scripts/post-deploy-smoke.sh`)
+
+El script `post-deploy-smoke.sh` verifica que lo publicado responda. Solo afirma sobre los servicios **declarados**: un servicio sin URL se reporta como `skip` y nunca hace fallar el check.
+
+| Servicio | Comprobación | Cuándo se omite |
+|----------|---------------|-----------------|
+| SSO | `GET {VITE_SSO_URL}/settings/public` (ruta read-only) | `VITE_SSO_URL` vacía |
+| Backend | `GET {VITE_API_URL}/up` (health route) | `VITE_API_URL` vacía |
+
+El SSO se consulta en una ruta read-only: el check nunca escribe datos en el server. Además se inspecciona el bundle publicado, para confirmar que lleva la URL del SSO con el que fue compilado.
+
+Un servicio declarado que no responde **hace fallar el check**. No hace rollback: deshacer el deploy sigue siendo una decisión manual.
+
+**Test suite (21 casos)**: `.github/scripts/post-deploy-smoke.test.sh` reemplaza `curl` con un stub que reproduce cada respuesta (2xx, 404, 5xx, timeout) y asera mensaje, conteo de reintentos, servicios omitidos y exit code.
+
+---
+
 ## Adaptaciones por stack
 
 ### Monorepo Laravel + Ionic (oneSpend)

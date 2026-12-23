@@ -8,6 +8,13 @@ SPDX-License-Identifier: AGPL-3.0-only
 
 ## [Unreleased]
 
+### Added
+- A release that publishes the server or the web now checks, after the deploy, that what it published answers: the SSO is asked on a read-only route, the backend is asked on its health route, and the published bundle is inspected to confirm that it carries the SSO URL it was built for. A service that was not declared is reported as skipped and does not fail the check; a declared service that does not answer makes the check fail. The check never writes data on the server and it does not roll back: undoing the deploy stays a manual decision (GitHub #20).
+
+### Fixed
+- **`.github/scripts/post-deploy-smoke.sh`**: the transient answers are retried before the release stops: `408` and `429` mean the server or the gateway is busy, not that the route is missing, so they are no longer treated as configuration errors. When two causes happen at once, the final message names both, instead of hiding the retryable failure behind the configuration error.
+- **`.github/scripts/post-deploy-smoke.sh`**: the check stops with a clear message when the temporary working directory cannot be created, instead of going on with an empty path that broke the cleanup and the diagnostics.
+
 ## [v0.83.0] - 2026-12-19
 
 ### Added

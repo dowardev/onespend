@@ -1,0 +1,221 @@
+#!/usr/bin/env bash
+# Tests for .github/scripts/post-deploy-smoke.sh.
+#
+# The script talks to the deployed services, so the test replaces curl with a
+# stub that reproduces each answer a real server can give, and asserts that
+# the script reports the right cause, retries only when it should, skips what
+# was not declared and returns the right exit code.
+#
+# Run it from the repository root:  bash .github/scripts/post-deploy-smoke.test.sh
+
+set -uo pipefail
+
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+script="$script_dir/post-deploy-smoke.sh"
+
+work_dir="$(mktemp -d)" || work_dir=""
+if [ -z "$work_dir" ] || [ ! -d "$work_dir" ]; then
+  echo "FAIL setup: the temporary working directory could not be created"
+  exit 1
+fi
+trap 'rm -rf -- "$work_dir"' EXIT
+bin_dir="$work_dir/bin"
+mkdir -p "$bin_dir"
+
+# The stub answers like the real curl: the HTTP status on stdout, the
+# transport error on stderr with a non-zero exit code. It also records every
+# probed URL, so the test can assert which route was used and how many times
+# it was tried.
+cat > "$bin_dir/curl" <<'STUB'
+#!/usr/bin/env bash
+url=""
+for arg in "$@"; do
+  case "$arg" in
+    http://* | https://*) url="$arg" ;;
+  esac
+done
+printf '%s\n' "$url" >> "${SMOKE_STUB_LOG:-/dev/null}"
+
+mode="${SMOKE_STUB_MODE:-ok}"
+case "$url" in
+  *"/api/settings/public"*) mode="${SMOKE_STUB_SSO_API_MODE:-${SMOKE_STUB_SSO_MODE:-$mode}}" ;;
+  *"/settings/public"*) mode="${SMOKE_STUB_SSO_MODE:-$mode}" ;;
+  *"/up"*) mode="${SMOKE_STUB_API_MODE:-$mode}" ;;
+esac
+
+case "$mode" in
+  ok) printf '200' ;;
+  created) printf '201' ;;
+  notfound) printf '404' ;;
+  requesttimeout) printf '408' ;;
+  ratelimit) printf '429' ;;
+  servererror) printf '500' ;;
+  refuse) echo "curl: (7) Failed to connect" >&2; exit 7 ;;
+  timeout) echo "curl: (28) Operation timed out" >&2; exit 28 ;;
+esac
+exit 0
+STUB
+chmod +x "$bin_dir/curl"
+
+passed=0
+failed=0
+
+# run_case <name> <expected exit code> <expected message fragment> [env assignments...]
+run_case() {
+  local name="$1" expected_code="$2" expected_message="$3"
+  shift 3
+
+  local log_file="$work_dir/log-$name"
+  : > "$log_file"
+
+  local output code
+  output=$(env PATH="$bin_dir:$PATH" \
+    SMOKE_STUB_LOG="$log_file" \
+    SMOKE_RETRY_WAIT=0 \
+    "$@" \
+    bash "$script" 2>&1)
+  code=$?
+
+  if [ "$code" != "$expected_code" ]; then
+    echo "FAIL $name: expected exit $expected_code, got $code"
+    echo "     output: $output"
+    failed=$((failed + 1))
+    return
+  fi
+  if ! printf '%s' "$output" | grep -qF "$expected_message"; then
+    echo "FAIL $name: expected the message to contain '$expected_message'"
+    echo "     output: $output"
+    failed=$((failed + 1))
+    return
+  fi
+  echo "ok   $name"
+  passed=$((passed + 1))
+}
+
+# The happy path: both services are declared and both answer.
+run_case "both-ok" 0 "post-deploy smoke check OK" \
+  SMOKE_SSO_URL="https://sso.example.com/api" SMOKE_API_URL="https://api.example.com"
+
+# The SSO answered: the probe used the read-only route, not a write.
+run_case "sso-route" 0 "the SSO answered https://sso.example.com/api/settings/public" \
+  SMOKE_SSO_URL="https://sso.example.com/api" SMOKE_API_URL="https://api.example.com"
+
+# The backend answered: the health route is outside the API prefix.
+run_case "backend-route" 0 "the backend answered https://api.example.com/up" \
+  SMOKE_SSO_URL="https://sso.example.com/api" SMOKE_API_URL="https://api.example.com"
+
+# A service that was not declared is skipped and does not fail the release.
+run_case "sso-skipped" 0 "skip the SSO: no SSO URL was declared" \
+  SMOKE_SSO_URL="" SMOKE_API_URL="https://api.example.com"
+
+run_case "backend-skipped" 0 "skip the backend: no API URL was declared" \
+  SMOKE_SSO_URL="https://sso.example.com/api" SMOKE_API_URL=""
+
+run_case "both-skipped" 0 "post-deploy smoke check OK" \
+  SMOKE_SSO_URL="" SMOKE_API_URL=""
+
+# A route that is not there is a configuration error: the release stops and
+# the message names the status.
+run_case "sso-notfound" 1 "the SSO did not answer: HTTP 404" \
+  SMOKE_SSO_URL="https://sso.example.com/api" SMOKE_API_URL="https://api.example.com" \
+  SMOKE_STUB_SSO_MODE=notfound
+
+# A server error is worth a retry before the release stops.
+run_case "backend-servererror" 1 "the backend did not answer after 3 attempts" \
+  SMOKE_SSO_URL="https://sso.example.com/api" SMOKE_API_URL="https://api.example.com" \
+  SMOKE_STUB_API_MODE=servererror
+
+# A connection that does not answer is a retryable failure too.
+run_case "backend-timeout" 1 "the backend did not answer after 3 attempts" \
+  SMOKE_SSO_URL="https://sso.example.com/api" SMOKE_API_URL="https://api.example.com" \
+  SMOKE_STUB_API_MODE=timeout
+
+# The transient answers are retried before the release stops: the server or
+# the gateway is busy, not misconfigured.
+run_case "backend-ratelimit" 1 "the backend did not answer after 3 attempts" \
+  SMOKE_SSO_URL="https://sso.example.com/api" SMOKE_API_URL="https://api.example.com" \
+  SMOKE_STUB_API_MODE=ratelimit
+
+run_case "backend-requesttimeout" 1 "the backend did not answer after 3 attempts" \
+  SMOKE_SSO_URL="https://sso.example.com/api" SMOKE_API_URL="https://api.example.com" \
+  SMOKE_STUB_API_MODE=requesttimeout
+
+# Two causes at once: the first URL of the SSO answers 404 and the second one
+# fails with a server error. The message names both, so the retryable failure
+# is not hidden behind the configuration error.
+run_case "sso-mixed-causes" 1 "HTTP 404 from https://sso.example.com/settings/public; the last retryable failure was HTTP 500" \
+  SMOKE_SSO_URL="https://sso.example.com" SMOKE_API_URL="https://api.example.com" \
+  SMOKE_STUB_SSO_MODE=notfound SMOKE_STUB_SSO_API_MODE=servererror
+
+# A base URL that ends with /api still probes the health route outside the
+# prefix.
+run_case "backend-api-prefix" 0 "the backend answered https://api.example.com/up" \
+  SMOKE_SSO_URL="https://sso.example.com/api" SMOKE_API_URL="https://api.example.com/api"
+
+# A SSO base URL without the API prefix still finds the route.
+run_case "sso-without-prefix" 0 "the SSO answered https://sso.example.com/api/settings/public" \
+  SMOKE_SSO_URL="https://sso.example.com" SMOKE_API_URL="" \
+  SMOKE_STUB_SSO_MODE=notfound SMOKE_STUB_SSO_API_MODE=ok
+
+# The retry count: an unreachable service was tried three times, and a route
+# that answers 404 was tried once.
+unreachable_count=$(grep -c '/up$' "$work_dir/log-backend-timeout")
+notfound_count=$(grep -c '/settings/public$' "$work_dir/log-sso-notfound")
+if [ "$unreachable_count" != "3" ]; then
+  echo "FAIL retry-count: expected 3 attempts, got $unreachable_count"
+  failed=$((failed + 1))
+else
+  echo "ok   an unreachable service is retried three times"
+  passed=$((passed + 1))
+fi
+if [ "$notfound_count" != "1" ]; then
+  echo "FAIL no-retry-on-404: expected 1 attempt, got $notfound_count"
+  failed=$((failed + 1))
+else
+  echo "ok   a missing route is not retried"
+  passed=$((passed + 1))
+fi
+
+# The transient answers are retried, like the transport failures.
+ratelimit_count=$(grep -c '/up$' "$work_dir/log-backend-ratelimit")
+if [ "$ratelimit_count" != "3" ]; then
+  echo "FAIL retry-count-429: expected 3 attempts, got $ratelimit_count"
+  failed=$((failed + 1))
+else
+  echo "ok   a rate limit is retried three times"
+  passed=$((passed + 1))
+fi
+
+# The published bundle must carry the URL of the service it was built for.
+bundle_dir="$work_dir/bundle-src"
+mkdir -p "$bundle_dir/assets"
+printf 'const api="https://sso.example.com/api";\n' > "$bundle_dir/assets/app.js"
+tar -czf "$work_dir/bundle-with-url.tar.gz" -C "$bundle_dir" .
+
+bundle_missing_dir="$work_dir/bundle-missing"
+mkdir -p "$bundle_missing_dir/assets"
+printf 'const api="https://other.example.com/api";\n' > "$bundle_missing_dir/assets/app.js"
+tar -czf "$work_dir/bundle-without-url.tar.gz" -C "$bundle_missing_dir" .
+
+run_case "bundle-with-url" 0 "the published bundle carries https://sso.example.com/api" \
+  SMOKE_SSO_URL="https://sso.example.com/api" SMOKE_API_URL="" \
+  SMOKE_BUNDLE_ARCHIVE="$work_dir/bundle-with-url.tar.gz" \
+  SMOKE_BUNDLE_URL="https://sso.example.com/api"
+
+run_case "bundle-without-url" 1 "the published bundle does not carry https://sso.example.com/api" \
+  SMOKE_SSO_URL="https://sso.example.com/api" SMOKE_API_URL="" \
+  SMOKE_BUNDLE_ARCHIVE="$work_dir/bundle-without-url.tar.gz" \
+  SMOKE_BUNDLE_URL="https://sso.example.com/api"
+
+run_case "bundle-missing" 1 "does not exist" \
+  SMOKE_SSO_URL="https://sso.example.com/api" SMOKE_API_URL="" \
+  SMOKE_BUNDLE_ARCHIVE="$work_dir/no-bundle.tar.gz" \
+  SMOKE_BUNDLE_URL="https://sso.example.com/api"
+
+# Without a bundle the check says so instead of pretending it verified one.
+run_case "bundle-skipped" 0 "skip the published bundle" \
+  SMOKE_SSO_URL="https://sso.example.com/api" SMOKE_API_URL=""
+
+echo
+echo "passed: $passed, failed: $failed"
+[ "$failed" -eq 0 ] || exit 1
