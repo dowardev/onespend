@@ -161,23 +161,23 @@ Current build block:
 
 | Field | Value |
 | ----- | ----- |
-| `versionName` | `0.81.0` (`"version"` in `front/package.json`) |
-| `versionCode` | `8100` (`"versionCode"` in `front/package.json`) |
-| `commit` | `810eee6ba0cfd1187f96388413502e1f51dc4661` — full SHA, never a tag |
+| `versionName` | `0.83.0` (`"version"` in `front/package.json`) |
+| `versionCode` | `8300` (`"versionCode"` in `front/package.json`) |
+| `commit` | `82fd3c7fddd0706358fa12e366656ed15fa3e6f1` — full SHA, never a tag |
 
 The mirror in this repo carries a 0.83.0 (versionCode 8300) block, pinned to
-`32f2a682e394ca4bea002d9905101fcfa7337297`, the commit of the `v0.83.0` tag.
-Its `8300.txt` is 335 characters, under the 500 the metadata spec allows, so
-the notes of this version need no trimming.
+`82fd3c7fddd0706358fa12e366656ed15fa3e6f1`, the commit of the `v0.83.0` tag
+in `main`. Its `8300.txt` is 335 characters, under the 500 the metadata spec
+allows, so the notes of this version need no trimming.
 
-**The pin has to be moved when the release lands on `main`.** The commit above
-belongs to the branch that carried the Play publication, and a commit that
-only exists on a side branch becomes unreachable once the branch is deleted:
-the build server clones the pinned revision, so the build fails if it cannot
-reach it. The same re-pin that the 0.82.0 block needed applies here: after
-the release commit is integrated into `main`, replace the `commit` of the
-0.83.0 block with the full SHA of that commit in `main`, and submit the merge
-request upstream with the new pin.
+**The pin moved with the tag.** The block was first pinned to
+`32f2a682e394ca4bea002d9905101fcfa7337297`, the commit of the first
+`v0.83.0` tag, which lived on a side branch. A commit that only exists on a
+side branch becomes unreachable once the branch is deleted: the build server
+clones the pinned revision, so the build fails if it cannot reach it. The
+release landed on `main` as `82fd3c7`, the tag was moved to that commit and
+the pin was moved with it, so the tag, the pin and the release commit are the
+same reachable revision.
 
 The mirror in this repo carries a 0.82.0 (versionCode 8200) block,
 pinned to `1dcd55738ca5aa340de0b47fa511e2b2a8cf3915`, the commit that holds
@@ -318,6 +318,11 @@ version.
   block is then opened by hand, pinned to that commit, before the bot
   proposes its own.
 - Never move a tag that a recipe already pins — submit a new version instead.
+  The one exception is a tag that moved before the buildserver ever built
+  it, when the pin moves with it to the same reachable revision: that is
+  what happened with `v0.83.0`, whose block was pinned to a side branch
+  commit and was re-pinned to the commit of `main` that the tag was moved
+  to. A tag that F-Droid already built from must not move.
 - Never commit a keystore or its passwords.
 - Never enable the Downloads page F-Droid entry before the app is live in the
   F-Droid index, and never point it at a versioned APK URL: the package page
