@@ -42,6 +42,12 @@
 #                               account)
 #   PLAY_KEYTOOL                keytool binary (default keytool)
 #   PLAY_OPENSSL                openssl binary (default openssl)
+#   PLAY_KEYSTORE_PATH          keystore to inspect in the 'key' scope
+#   PLAY_KEYSTORE_PASSWORD      password of that keystore (read from the
+#                               environment by keytool, so it never appears in
+#                               the command line)
+#   PLAY_KEY_ALIAS              alias of the signing certificate in that
+#                               keystore
 #   PLAY_VERIFY_WITH_PLAY       required (default) | off
 #                               'required' authenticates the credential
 #                               against the Google Play API before publishing:
@@ -60,7 +66,7 @@
 #   PLAY_TOKEN_URL              Google token endpoint
 #   PLAY_PLAY_API_URL           androidpublisher endpoint
 #   PLAY_NETWORK_TIMEOUT        network timeout in seconds (default 30)
-#   PLAY_PREFLIGHT_SCOPE        full (default) | credentials | bundle
+#   PLAY_PREFLIGHT_SCOPE        full (default) | credentials | bundle | key
 #                               'credentials' validates only the credential
 #                               and the identity: it serves to revalidate the
 #                               exact variable fastlane will consume, without
@@ -73,6 +79,17 @@
 #                               without a Play credential in the repository.
 #                               In this scope the verification against the
 #                               Play API is off.
+#                               'key' validates the signing key of the upload
+#                               and nothing else: it reads the certificate of
+#                               an alias of a keystore and compares it with
+#                               the certificate Play expects. Play rejects
+#                               any bundle signed with another key, so a
+#                               mismatch here is exactly what makes the
+#                               upload fail, and it is cheaper to find it
+#                               here than in the upload itself. In this scope
+#                               the verification against the Play API is off
+#                               too: no credential is needed to read the
+#                               certificate of a keystore.
 #   PLAY_AMBIENT_CREDENTIALS    strict (default) | warn | off
 #                               'strict' fails when any ambient Google
 #                               credential is present: it is the default
@@ -110,6 +127,9 @@ PLAY_SERVICE_ACCOUNT_JSON="${PLAY_SERVICE_ACCOUNT_JSON:-}"
 PLAY_EXPECTED_CLIENT_EMAIL="${PLAY_EXPECTED_CLIENT_EMAIL:-}"
 PLAY_KEYTOOL="${PLAY_KEYTOOL:-keytool}"
 PLAY_OPENSSL="${PLAY_OPENSSL:-openssl}"
+PLAY_KEYSTORE_PATH="${PLAY_KEYSTORE_PATH:-}"
+PLAY_KEYSTORE_PASSWORD="${PLAY_KEYSTORE_PASSWORD:-}"
+PLAY_KEY_ALIAS="${PLAY_KEY_ALIAS:-}"
 PLAY_PREFLIGHT_SCOPE="${PLAY_PREFLIGHT_SCOPE:-full}"
 PLAY_AMBIENT_CREDENTIALS="${PLAY_AMBIENT_CREDENTIALS:-}"
 # The legacy option is still accepted: whoever used it to block ambient
@@ -149,8 +169,8 @@ warn() {
 }
 
 case "$PLAY_PREFLIGHT_SCOPE" in
-  full | credentials | bundle) ;;
-  *) fail "PLAY_PREFLIGHT_SCOPE must be 'full', 'credentials' or 'bundle', got '$PLAY_PREFLIGHT_SCOPE'" ;;
+  full | credentials | bundle | key) ;;
+  *) fail "PLAY_PREFLIGHT_SCOPE must be 'full', 'credentials', 'bundle' or 'key', got '$PLAY_PREFLIGHT_SCOPE'" ;;
 esac
 
 # The ambient credential policy is one of three: a misspelled value has to
@@ -225,14 +245,15 @@ fi
 # 'credentials' scope is the early check that runs before the native build,
 # and the verification against the API (below) has to be able to raise the
 # published versionCode floor.
-# The 'bundle' scope does NOT use this part. It exists to exercise the
-# release path (native build, signing with the upload key, artifact preflight)
-# on every pull request, without a release tag and without a Play credential
-# in the repository. What a bundle cannot say without a credential is
-# whether the account can publish, and that is what the 'credentials' scope
-# answers.
+# The 'bundle' and the 'key' scopes do NOT use this part. The 'bundle' one
+# exists to exercise the release path (native build, signing with the upload
+# key, artifact preflight) on every pull request, without a release tag and
+# without a Play credential in the repository. The 'key' one reads a
+# keystore, and a keystore says nothing about the account that publishes.
+# What a bundle cannot say without a credential is whether the account can
+# publish, and that is what the 'credentials' scope answers.
 account_email=""
-if [ "$PLAY_PREFLIGHT_SCOPE" != "bundle" ]; then
+if [ "$PLAY_PREFLIGHT_SCOPE" != "bundle" ] && [ "$PLAY_PREFLIGHT_SCOPE" != "key" ]; then
   if [ -z "$PLAY_SERVICE_ACCOUNT_JSON" ]; then
     fail "the Play service account JSON is empty"
   fi
@@ -278,6 +299,91 @@ if [ "$PLAY_PREFLIGHT_SCOPE" != "bundle" ]; then
   fi
 fi
 
+# --------------------------------------------------------------- upload key
+# The 'bundle' and the 'key' scopes do not authenticate against the Play
+# API: a caller that asks for that verification with one of them is asking
+# for something the scope cannot do, and it has to be said instead of
+# silently ignored.
+if [ "$PLAY_PREFLIGHT_SCOPE" = "bundle" ] || [ "$PLAY_PREFLIGHT_SCOPE" = "key" ]; then
+  if [ "$PLAY_VERIFY_WITH_PLAY" = "required" ]; then
+    fail "the $PLAY_PREFLIGHT_SCOPE scope does not authenticate against the Play API: set PLAY_VERIFY_WITH_PLAY=off"
+  fi
+fi
+
+# The key that signs the published bundle is the one Play has registered for
+# the app. Play rejects any artifact signed with another key, and the error
+# it returns names both certificates, so a mismatch is easy to find and
+# expensive to discover late: it only shows up in the upload.
+#
+# This scope reads the certificate of an alias of a keystore and compares it
+# with the certificate Play expects. It contacts nothing: the password is
+# read from the environment by keytool ('-storepass:env'), so it never
+# appears in the command line, and no credential is involved.
+if [ "$PLAY_PREFLIGHT_SCOPE" = "key" ]; then
+  if [ -z "$PLAY_KEYSTORE_PATH" ]; then
+    fail "PLAY_KEYSTORE_PATH is empty: there is no keystore to check"
+  fi
+  if [ ! -f "$PLAY_KEYSTORE_PATH" ]; then
+    fail "the keystore '$PLAY_KEYSTORE_PATH' was not found"
+  fi
+  if [ ! -s "$PLAY_KEYSTORE_PATH" ]; then
+    fail "the keystore '$PLAY_KEYSTORE_PATH' is empty"
+  fi
+  if [ -z "$PLAY_KEYSTORE_PASSWORD" ]; then
+    fail "PLAY_KEYSTORE_PASSWORD is empty: the keystore cannot be opened"
+  fi
+  if [ -z "$PLAY_KEY_ALIAS" ]; then
+    fail "PLAY_KEY_ALIAS is empty: there is no alias to check"
+  fi
+  if [ -z "$PLAY_EXPECTED_CERT_SHA1" ]; then
+    fail "PLAY_EXPECTED_CERT_SHA1 is empty: there is no expected signing certificate to check the keystore against"
+  fi
+  if ! command -v "$PLAY_KEYTOOL" > /dev/null 2>&1; then
+    fail "keytool was not found (set PLAY_KEYTOOL to its path)"
+  fi
+
+  # The password is exported so that keytool can read it from the
+  # environment: it must not travel in the command line, where any process
+  # of the runner could read it.
+  export PLAY_KEYSTORE_PASSWORD
+
+  if ! keytool_output=$("$PLAY_KEYTOOL" -list -v \
+    -keystore "$PLAY_KEYSTORE_PATH" \
+    -storepass:env PLAY_KEYSTORE_PASSWORD \
+    -alias "$PLAY_KEY_ALIAS" 2>&1); then
+    fail "the keystore '$PLAY_KEYSTORE_PATH' could not be read: $(printf '%s' "$keytool_output" | head -n 1)"
+  fi
+
+  actual_sha1=$(printf '%s\n' "$keytool_output" | grep -m 1 'SHA1:' | sed 's/.*SHA1: *//')
+  actual_sha1=$(normalize_fingerprint "$actual_sha1")
+  if [ -z "$actual_sha1" ]; then
+    fail "the certificate of the alias '$PLAY_KEY_ALIAS' could not be read from '$PLAY_KEYSTORE_PATH'"
+  fi
+
+  expected_sha1=$(normalize_fingerprint "$PLAY_EXPECTED_CERT_SHA1")
+  if [ "$actual_sha1" != "$expected_sha1" ]; then
+    fail "the upload key signs with SHA-1 $actual_sha1 but the expected upload key is $expected_sha1: Play only accepts the registered key"
+  fi
+
+  actual_sha256=""
+  if [ -n "$PLAY_EXPECTED_CERT_SHA256" ]; then
+    actual_sha256=$(printf '%s\n' "$keytool_output" | grep -m 1 'SHA256:' | sed 's/.*SHA256: *//')
+    actual_sha256=$(normalize_fingerprint "$actual_sha256")
+    expected_sha256=$(normalize_fingerprint "$PLAY_EXPECTED_CERT_SHA256")
+    if [ "$actual_sha256" != "$expected_sha256" ]; then
+      fail "the upload key signs with SHA-256 $actual_sha256 but the expected certificate is $expected_sha256"
+    fi
+  fi
+
+  echo "$script_name: OK"
+  echo "  key:          alias '$PLAY_KEY_ALIAS' of '$PLAY_KEYSTORE_PATH'"
+  echo "  signer SHA-1: $actual_sha1"
+  if [ -n "$actual_sha256" ]; then
+    echo "  signer SHA-256: $actual_sha256"
+  fi
+  exit 0
+fi
+
 # ------------------------------------------------ verification against Play
 # The offline check above does NOT prove that the account is enabled in
 # Google Cloud, that the key still belongs to that account, or that the
@@ -296,9 +402,6 @@ live_published_code=""
 reserved_published_code=""
 published_codes=""
 if [ "$PLAY_VERIFY_WITH_PLAY" = "required" ]; then
-  if [ "$PLAY_PREFLIGHT_SCOPE" = "bundle" ]; then
-    fail "the bundle scope does not authenticate against the Play API: set PLAY_VERIFY_WITH_PLAY=off"
-  fi
   if ! command -v "$PLAY_OPENSSL" > /dev/null 2>&1; then
     fail "openssl is required to authenticate the Play service account (set PLAY_VERIFY_WITH_PLAY=off to skip the check)"
   fi

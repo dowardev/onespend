@@ -44,7 +44,7 @@ on:
         required: false
         type: string
       play_validate:
-        description: 'Build the signed Android bundle, validate it locally and verify the Play credential against the live Play API (no upload, no release, no versionCode consumed)'
+        description: 'Build the signed Android bundle, verify the Play credential against the live Play API and verify the upload key fingerprint (nothing is uploaded to Play, no release, no versionCode consumed)'
         required: false
         default: false
         type: boolean
@@ -759,87 +759,82 @@ jobs:
           PLAY_AMBIENT_CREDENTIALS: off
         run: bash .github/scripts/play-publish-preflight.sh
 
-      # The signed bundle is handed to the validation job as an artifact.
-      # The artifact is only uploaded in the manual run: on a pull request
-      # there is nobody to consume it and the bundle does not need to stay
-      # published anywhere. The job that publishes does not use it: it builds
-      # its own bundle.
-      - name: Upload the signed bundle for the manual validation
+      # The signed bundle is kept as an artifact of the manual run: it is
+      # the evidence of the build of this ref. It is NOT sent to Play by the
+      # validation job: it is signed with the CI key and Play only accepts
+      # the registered upload key. The artifact is only uploaded in the
+      # manual run: on a pull request there is nobody to inspect it and the
+      # bundle does not need to stay published anywhere. The job that
+      # publishes does not use it: it builds its own bundle with the upload
+      # key.
+      - name: Upload the signed bundle as evidence of the manual run
         if: steps.scope.outputs.build == 'true' && github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v4
         with:
           name: play-aab-${{ github.run_id }}
           path: front/android/app/build/outputs/bundle/release/app-release.aab
-          # The validation job waits for the approval of the production
-          # environment, and that approval can take more than a day. With a
-          # retention of one day the artifact would expire before the job
-          # that needs it is even allowed to start. Thirty days leaves room
-          # for an approval that takes weeks.
+          # The artifact is the evidence of the manual run, and the approval
+          # of the production environment can take more than a day: with a
+          # retention of one day it would expire before the run that
+          # produced it is even reviewed. Thirty days leaves room for an
+          # approval that takes weeks.
           retention-days: 30
           if-no-files-found: error
 
-  # Manual validation of the upload path against the Play API: without tag
-  # and without creating a release. It runs only by manual dispatch.
+  # Manual validation of the publishing side against the live Play API:
+  # without tag and without creating a release. It runs only by manual
+  # dispatch.
   android_play_validate:
     name: android_play_validate
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    needs: [android_play_bundle]
     environment: production
     if: github.event_name == 'workflow_dispatch' && inputs.play_validate == true
     steps:
-      # The Play credential can be verified before the tag: this job tests
-      # it against the live API (permissions, tracks and published
-      # versionCode floor) and validates the bundle locally, without tag and
-      # without release.
+      # What this job validates:
+      #   1. The Play credential: it authenticates against the live API, it
+      #      is the documented identity and it can read the state of the app
+      #      (the versionCode that is live and the one Play has reserved).
+      #   2. The upload key: the certificate of the key that will sign the
+      #      published bundle is the one Play expects. Play rejects any
+      #      artifact signed with another key, so this is the check that
+      #      catches a wrong signing material before a tag is cut.
       #
-      # `fastlane supply --validate_only` is a LOCAL validation: it looks at
-      # the signature and the manifest of the AAB on the machine, it does not
-      # upload the bundle to Play, it does not consume the versionCode and it
-      # does not create any release.
+      # What this job does NOT do, and why:
+      #   It does not upload the bundle to Play. `fastlane supply
+      #   --validate_only` is not a local check: in fastlane 2.243.0 the AAB
+      #   is uploaded BEFORE the validation, into an open edit that is
+      #   validated and never committed. The bundle of this pipeline is
+      #   signed with the CI key and Play only accepts the registered upload
+      #   key, so that upload could only fail; and a successful upload would
+      #   take the versionCode of the candidate inside an edit that is never
+      #   committed, before the release that publishes it.
       #
-      # What this job does NOT prove, and what stays for the job that
-      # publishes: that Play accepts THAT AAB (its registered signing
-      # certificate, its acceptable versionCode). Uploading the bundle is
-      # the only thing that triggers those checks, and uploading consumes the
-      # versionCode.
+      #   The check that Play accepts the artifact stays in the job that
+      #   publishes (`android_play_publish`): that one builds the bundle
+      #   with the upload key and uploads it.
       #
-      # `android_play_bundle` does not map the credential nor the upload key.
+      # `android_play_bundle` does not map the credential nor the upload key,
+      # and this job does not consume its artifact: a bundle signed with the
+      # CI key must never reach Play. The two jobs of the manual dispatch
+      # are independent for the same reason: the validation does not need
+      # the native build, so it must not wait for it to ask for the approval
+      # of the 'production' environment.
       #
       # `environment: production` is the boundary, not a formality: the Play
-      # credential is a secret of the 'production' environment, not of the
-      # repository, so this job only sees it after a human approves the
-      # deployment and the branch policy of the environment accepts the ref.
-      # A dispatch from an arbitrary ref does not reach the credential, not
-      # even if its own workflow asks for it.
+      # credential and the upload keystore are secrets of the 'production'
+      # environment, not of the repository, so this job only sees them after
+      # a human approves the deployment and the branch policy of the
+      # environment accepts the ref. A dispatch from an arbitrary ref does
+      # not reach the credential, not even if its own workflow asks for it.
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
           fetch-tags: true
 
-      - name: Download the signed bundle
-        uses: actions/download-artifact@v4
-        with:
-          name: play-aab-${{ github.run_id }}
-          path: play-aab
-
-      # The step that brings Ruby and the step that installs the gem are
-      # separate: a GitHub Action step cannot have 'uses' and 'run' at the
-      # same time, and the whole workflow is invalid if one tries it.
-      - name: Install Fastlane
-        uses: ruby/setup-ruby@v1
-        with:
-          ruby-version: '3.3'
-
-      - name: Install the fastlane gem
-        run: |
-          set -euo pipefail
-          gem install fastlane -v 2.243.0 --no-document
-          fastlane --version
-
       # The credential is validated with the same preflight as the job that
-      # publishes, so that a failure says whether it is the credential or the
-      # bundle, and not a generic supply error.
+      # publishes, so that a failure says whether it is the credential, and
+      # not a generic supply error.
       - name: Verify the upload credential
         env:
           SUPPLY_JSON_KEY_DATA: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
@@ -858,37 +853,50 @@ jobs:
             PLAY_PACKAGE_NAME="$PLAY_PACKAGE_NAME" \
             bash .github/scripts/play-publish-preflight.sh
 
-      - name: Validate the bundle locally (no upload to Play)
+      # The upload keystore arrives as a secret of the 'production'
+      # environment and is materialized OUTSIDE the worktree, in the
+      # temporary directory of the runner: no later step can drag the
+      # signing material along with the worktree.
+      - name: Restore the upload keystore
         env:
-          SUPPLY_JSON_KEY_DATA: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
-          PLAY_PACKAGE_NAME: ${{ vars.PLAY_PACKAGE_NAME || 'com.dowardev.onespend' }}
+          PLAY_KEYSTORE_BASE64: ${{ secrets.PLAY_KEYSTORE_BASE64 }}
         run: |
           set -euo pipefail
-          if [ -z "${SUPPLY_JSON_KEY_DATA:-}" ]; then
-            echo "::error::SUPPLY_JSON_KEY_DATA is empty: the validation would fall back to ambient Google credentials" >&2
+          if [ -z "${PLAY_KEYSTORE_BASE64:-}" ]; then
+            echo "::error::PLAY_KEYSTORE_BASE64 is empty: the upload key cannot be checked" >&2
             exit 1
           fi
-          # No ambient credential can answer for the validation: the
-          # account that validates is the explicit one (SUPPLY_JSON_KEY_DATA),
-          # which in Supply takes precedence over Application Default
-          # Credentials. Isolating HOME and emptying the variable leaves
-          # record that this step has no second identity available.
-          unset GOOGLE_APPLICATION_CREDENTIALS
-          export HOME="$RUNNER_TEMP/play-home"
-          mkdir -p "$HOME"
-          export CLOUDSDK_CONFIG="$HOME/gcloud"
-          version_name=$(node -p "require('./front/package.json').version")
-          test -n "$version_name"
-          if ! command -v fastlane > /dev/null 2>&1; then
-            echo "::error::fastlane is not on the PATH: the Fastlane step did not install it" >&2
-            exit 1
-          fi
-          fastlane supply \
-            --aab play-aab/app-release.aab \
-            --package_name "$PLAY_PACKAGE_NAME" \
-            --version_name "$version_name" \
-            --validate_only \
-            --timeout 600
+          umask 077
+          keystore_path="$RUNNER_TEMP/onespend-upload.keystore"
+          printf '%s' "$PLAY_KEYSTORE_BASE64" | base64 -d > "$keystore_path"
+          test -s "$keystore_path"
+          chmod 600 "$keystore_path"
+          echo "the upload keystore was restored outside the worktree"
+
+      # The certificate of the upload key is compared with the one Play
+      # expects, and with the one F-Droid allows. The password is read from
+      # the environment by keytool ('-storepass:env'), so it never appears
+      # in the command line.
+      - name: Verify the upload key
+        env:
+          PLAY_KEYSTORE_PATH: ${{ runner.temp }}/onespend-upload.keystore
+          PLAY_KEYSTORE_PASSWORD: ${{ secrets.PLAY_KEYSTORE_PASSWORD }}
+          PLAY_KEY_ALIAS: ${{ vars.PLAY_KEY_ALIAS }}
+          PLAY_EXPECTED_CERT_SHA1: ${{ vars.PLAY_UPLOAD_KEY_SHA1 }}
+          PLAY_EXPECTED_CERT_SHA256: ${{ vars.PLAY_UPLOAD_KEY_SHA256 }}
+          PLAY_PREFLIGHT_SCOPE: key
+          PLAY_VERIFY_WITH_PLAY: off
+        run: bash .github/scripts/play-publish-preflight.sh
+
+      # The signing material is not needed anymore: it is deleted even if
+      # the verification above failed.
+      - name: Remove the signing material
+        if: always()
+        run: |
+          set -euo pipefail
+          rm -f "$RUNNER_TEMP/onespend-upload.keystore"
+          test ! -e "$RUNNER_TEMP/onespend-upload.keystore"
+          echo "the signing material is out of the worktree"
 
   backend_deploy:
     name: backend_deploy
