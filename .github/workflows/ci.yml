@@ -498,6 +498,9 @@ jobs:
       - name: Test the GitHub release notes script
         run: bash .github/scripts/github-release-notes.test.sh
 
+      - name: Test the permissions of the release job
+        run: bash .github/scripts/release-permissions.test.sh
+
   # ============================================================
   # STAGE: play (state and credential, no publishing)
   # ============================================================
@@ -1347,6 +1350,14 @@ jobs:
     needs: [release_gate, frontend_test, backend_deploy, frontend_deploy, android_play_publish]
     if: startsWith(github.ref, 'refs/tags/v') && needs.release_gate.outputs.stable_release == 'true' && needs.release_gate.outputs.on_main == 'true'
     environment: production
+    # The release is published with the token of the workflow: it needs the
+    # write access to the contents of the repository. The workflow declares
+    # `contents: read` at the top level, so without this permission the
+    # token of this job can only read and the releases API answers 403
+    # "Resource not accessible by integration" after the native build and
+    # the signature are already spent.
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
         with:
