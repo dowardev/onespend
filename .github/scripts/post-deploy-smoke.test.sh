@@ -216,6 +216,88 @@ run_case "bundle-missing" 1 "does not exist" \
 run_case "bundle-skipped" 0 "skip the published bundle" \
   SMOKE_SSO_URL="https://sso.example.com/api" SMOKE_API_URL=""
 
+# The workflow that calls the script must map the declared variables to the
+# names the script reads: a typo would only surface at deploy time otherwise.
+# The mapping is checked inside the job that runs the script and not in the
+# whole file: a string that lives in another job proves nothing.
+workflows_dir="$script_dir/../workflows"
+workflow_file=""
+smoke_body=""
+for candidate in "$workflows_dir"/*.yml; do
+  [ -f "$candidate" ] || continue
+  if grep -q "post-deploy-smoke.sh" "$candidate"; then
+    workflow_file="$candidate"
+    break
+  fi
+done
+
+# Prints the body of the job with the given name.
+job_body() {
+  awk -v job="$1" '
+    $0 ~ "^  " job ":" { inside = 1; next }
+    inside && /^  [A-Za-z0-9_-]+:/ { inside = 0 }
+    inside { print }
+  ' "$workflow_file"
+}
+
+if [ -z "$workflow_file" ]; then
+  echo "FAIL workflow-wiring: no workflow calls post-deploy-smoke.sh"
+  failed=$((failed + 1))
+else
+  smoke_body="$(job_body post_deploy_smoke)"
+  if [ -z "$smoke_body" ]; then
+    echo "FAIL workflow-wiring: the workflow has no post_deploy_smoke job"
+    failed=$((failed + 1))
+  else
+    missing=""
+    for var in SMOKE_SSO_URL SMOKE_API_URL VITE_SSO_URL VITE_API_URL; do
+      printf '%s\n' "$smoke_body" | grep -q "$var" || missing="$missing $var"
+    done
+    if [ -n "$missing" ]; then
+      echo "FAIL workflow-wiring: the post_deploy_smoke job does not pass:$missing"
+      failed=$((failed + 1))
+    else
+      echo "ok   workflow-wiring"
+      passed=$((passed + 1))
+    fi
+  fi
+
+  # The release publication waits for the smoke check: a declared service
+  # that did not answer has to stop the promotion, not to run next to it.
+  release_body="$(job_body android_release)"
+  if ! printf '%s\n' "$release_body" | grep -qE '^ +needs: .*post_deploy_smoke'; then
+    echo "FAIL wiring-gate: the android_release job does not depend on post_deploy_smoke"
+    failed=$((failed + 1))
+  else
+    echo "ok   wiring-gate"
+    passed=$((passed + 1))
+  fi
+fi
+
+# The mapping must use the exact name the script reads.
+mapping_case() {
+  local name="$1" expected="$2"
+  if ! printf '%s\n' "$smoke_body" | grep -qF "$expected"; then
+    echo "FAIL $name: the post_deploy_smoke job does not map $expected"
+    failed=$((failed + 1))
+    return
+  fi
+  echo "ok   $name"
+  passed=$((passed + 1))
+}
+
+mapping_case "wiring-sso-url" "SMOKE_SSO_URL: \${{ vars.VITE_SSO_URL }}"
+mapping_case "wiring-api-url" "SMOKE_API_URL: \${{ vars.VITE_API_URL }}"
+
+# The script has its own test and the pipeline runs it on every run.
+if ! grep -qF "post-deploy-smoke.test.sh" "$workflow_file"; then
+  echo "FAIL wiring-test: the workflow does not run post-deploy-smoke.test.sh"
+  failed=$((failed + 1))
+else
+  echo "ok   wiring-test"
+  passed=$((passed + 1))
+fi
+
 echo
 echo "passed: $passed, failed: $failed"
 [ "$failed" -eq 0 ] || exit 1

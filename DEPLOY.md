@@ -424,10 +424,9 @@ exit code.
 
 ### Post-deploy smoke check
 
-The script `.github/scripts/post-deploy-smoke.sh` checks that what the
-deployment published actually answers. It asserts only the services the
-deployment declared: a service with no URL is reported as skipped instead of
-failing the check.
+After the deploy, the `post_deploy_smoke` job checks that what was published
+actually answers. It asserts only the services the deployment declared: a
+service with no URL is reported as skipped instead of failing the release.
 
 | Service | Check | When it is skipped |
 | --- | --- | --- |
@@ -438,12 +437,15 @@ The SSO is probed on a read-only route: the check never writes data on the
 server. The published bundle is inspected too, to confirm that it carries the
 URL of the SSO it was built for.
 
-A service that does not answer makes the check fail. The check does **not**
-roll back: undoing the deploy stays a manual decision, through the
-`rollback_backend` and `rollback_frontend` jobs.
+A service that does not answer stops the promotion: the `android_release` job,
+which publishes the release, depends on the smoke check, so a failed check
+keeps the release from being published. The check does **not** roll back:
+undoing the deploy stays a manual decision, through the `rollback_backend`
+and `rollback_frontend` jobs.
 
 The check lives in `.github/scripts/post-deploy-smoke.sh` and it is covered by
-`.github/scripts/post-deploy-smoke.test.sh`.
+`.github/scripts/post-deploy-smoke.test.sh`, which runs on every workflow run,
+pull requests and releases, in the `workflow_scripts` job.
 
 ### Google Play Store publishing (open testing)
 

@@ -470,7 +470,7 @@ Antes de cualquier build, el job `ssh_preflight` ejecuta este script. Clasifica 
 
 ## Post-deploy smoke check (`.github/scripts/post-deploy-smoke.sh`)
 
-El script `post-deploy-smoke.sh` verifica que lo publicado responda. Solo afirma sobre los servicios **declarados**: un servicio sin URL se reporta como `skip` y nunca hace fallar el check.
+Después del deploy, el job `post_deploy_smoke` verifica que lo publicado responda. Solo afirma sobre los servicios **declarados**: un servicio sin URL se reporta como `skip` y nunca frena la release.
 
 | Servicio | Comprobación | Cuándo se omite |
 |----------|---------------|-----------------|
@@ -479,9 +479,9 @@ El script `post-deploy-smoke.sh` verifica que lo publicado responda. Solo afirma
 
 El SSO se consulta en una ruta read-only: el check nunca escribe datos en el server. Además se inspecciona el bundle publicado, para confirmar que lleva la URL del SSO con el que fue compilado.
 
-Un servicio declarado que no responde **hace fallar el check**. No hace rollback: deshacer el deploy sigue siendo una decisión manual.
+Un servicio que no responde **detiene la promoción** (el run falla). No hace rollback: deshacer el deploy sigue siendo una decisión manual.
 
-**Test suite (21 casos)**: `.github/scripts/post-deploy-smoke.test.sh` reemplaza `curl` con un stub que reproduce cada respuesta (2xx, 404, 5xx, timeout) y asera mensaje, conteo de reintentos, servicios omitidos y exit code.
+**Test suite (26 casos)**: `.github/scripts/post-deploy-smoke.test.sh` reemplaza `curl` con un stub que reproduce cada respuesta (2xx, 404, 5xx, timeout) y asera mensaje, conteo de reintentos, servicios omitidos y exit code. El job `workflow_scripts` lo corre en **cada** workflow run.
 
 ---
 
@@ -502,6 +502,9 @@ Un servicio declarado que no responde **hace fallar el check**. No hace rollback
   `config:cache` + `route:cache`.
 - Deploy frontend: `tar + scp` de `dist/`; variables `VITE_*` inyectadas via
   `env:` en el job de build.
+- Post-deploy: el job `post_deploy_smoke` (`needs: [backend_deploy, frontend_deploy]`)
+  verifica que los servicios declarados respondan y que el bundle publicado
+  lleve la URL del SSO. Solo en tags de release.
 - Rollback: `workflow_dispatch` con input `rollback_target` (backend, frontend,
   both) y `tag` opcional.
 
@@ -521,7 +524,7 @@ y no son un deploy web. Revisitar cuando haya runners dedicados.
 Workflow `ci.yml`:
 
 ```
-  release_gate | backend_lint | frontend_lint | backend_test | frontend_test | backend_build | frontend_build | ssh_preflight | workflow_scripts | backend_deploy | frontend_deploy | rollback_backend | rollback_frontend
+  release_gate | backend_lint | frontend_lint | backend_test | frontend_test | backend_build | frontend_build | ssh_preflight | workflow_scripts | backend_deploy | frontend_deploy | post_deploy_smoke | rollback_backend | rollback_frontend
 ```
 
 ---

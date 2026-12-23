@@ -9,13 +9,13 @@
 # The check can only assert what the deployment declared, because both
 # services are optional: the backend is opt-in and the SSO URL is configured
 # per deployment. A service that is not declared is reported as skipped and
-# never fails the check.
+# never fails the release.
 #
 # The SSO is probed on a read-only route: the check never writes data on the
 # server.
 #
-# The check reports the failure so the pipeline can act on it. It does not
-# roll back: that stays a manual decision.
+# The check reports and stops the promotion. It does not roll back: that stays
+# a manual decision.
 #
 # Environment:
 #   SMOKE_SSO_URL           optional. Base URL of the SSO API (VITE_SSO_URL).
