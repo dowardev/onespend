@@ -232,9 +232,9 @@ check_bundle() {
 }
 
 # The check only certifies a release whose deployment succeeded. When a
-# deploy job failed, the services that answer are the ones of the previous
-# release: the check would pass for a release that never landed. The
-# workflow passes the result of each deploy job.
+# deploy job failed or did not run, the services that answer are the ones
+# of the previous release: the check would pass for a release that never
+# landed. The workflow passes the result of each deploy job.
 check_deploy_result() {
   local name="$1" result="$2"
 
@@ -243,7 +243,11 @@ check_deploy_result() {
   case "$result" in
     success) ;;
     skipped)
-      echo "the $name job did not run: there is no deployment to verify"
+      # A deploy job that did not run did not deploy this release: the
+      # services that answer are the ones of the previous release, so they
+      # cannot certify this one.
+      fail "the $name job did not run: the deployed services cannot certify this release"
+      return 1
       ;;
     *)
       fail "the $name job finished as '$result': the deployed services cannot certify this release"

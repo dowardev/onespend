@@ -467,10 +467,12 @@ and `rollback_frontend` jobs.
 The check also sees how the deploy jobs ended. When a deployment failed, the
 services that answer are the ones of the previous release, so the check
 stops instead of certifying a release that never landed. A deploy job that
-did not run leaves nothing to verify and does not stop the release.
+did not run stops the check for the same reason: the release was not
+deployed, and the services that answer are the ones of the previous
+release.
 
 The check lives in `.github/scripts/post-deploy-smoke.sh` and it is covered by
-`.github/scripts/post-deploy-smoke.test.sh` (47 cases), which runs on every
+`.github/scripts/post-deploy-smoke.test.sh` (48 cases), which runs on every
 workflow run, pull requests and releases, in the `workflow_scripts` job.
 
 The web probe needs a repository variable: `VITE_APP_URL` holds the public URL

@@ -329,11 +329,16 @@ run_case "frontend-deploy-failed" 1 "the frontend_deploy job finished as 'failur
   SMOKE_SSO_URL="https://sso.example.com/api" SMOKE_API_URL="https://api.example.com" \
   SMOKE_FRONTEND_DEPLOY_RESULT=failure
 
-# A deployment that did not run leaves nothing to verify: the check says so
-# and does not fail the release.
-run_case "deploy-not-run" 0 "post-deploy smoke check OK" \
+# A deployment that did not run leaves nothing to certify: the services that
+# answer are the ones of the previous release, so the check stops the
+# promotion instead of letting the old release certify the new one.
+run_case "deploy-not-run" 1 "the backend_deploy job did not run" \
   SMOKE_SSO_URL="https://sso.example.com/api" SMOKE_API_URL="https://api.example.com" \
   SMOKE_BACKEND_DEPLOY_RESULT=skipped SMOKE_FRONTEND_DEPLOY_RESULT=skipped
+
+run_case "frontend-deploy-not-run" 1 "the frontend_deploy job did not run" \
+  SMOKE_SSO_URL="https://sso.example.com/api" SMOKE_API_URL="https://api.example.com" \
+  SMOKE_BACKEND_DEPLOY_RESULT=success SMOKE_FRONTEND_DEPLOY_RESULT=skipped
 
 # The workflow that calls the script must map the declared variables to the
 # names the script reads: a typo would only surface at deploy time otherwise.
