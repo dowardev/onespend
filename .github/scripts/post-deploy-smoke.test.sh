@@ -82,7 +82,7 @@ run_case() {
     failed=$((failed + 1))
     return
   fi
-  if ! printf '%s' "$output" | grep -qF "$expected_message"; then
+  if ! grep -qF "$expected_message" <<<"$output"; then
     echo "FAIL $name: expected the message to contain '$expected_message'"
     echo "     output: $output"
     failed=$((failed + 1))
@@ -240,6 +240,34 @@ job_body() {
   ' "$workflow_file"
 }
 
+# Prints the value of a key of the job with the given name. The commented
+# lines are discarded, so a commented line cannot satisfy a check: the value
+# has to be in the job itself.
+# The awk reads all of its input on purpose: an awk that exits on the first
+# match closes the pipe of the awk that feeds it, and with pipefail the
+# status of the pipeline would depend on a race.
+job_field() {
+  local job="$1" key="$2"
+  job_body "$job" | awk -v key="$key" '
+    /^[[:space:]]*#/ { next }
+    !done && $0 ~ "^[[:space:]]+" key ":" {
+      sub(/^[[:space:]]*[A-Za-z0-9_-]+:[[:space:]]*/, "")
+      print
+      done = 1
+    }
+  '
+}
+
+# True when the needs of the job contain the given job. The list is split on
+# its commas, so a job whose name contains another one is not counted.
+# The grep reads all of its input (no -q): a grep that exits on the first
+# match closes the pipe and, with pipefail, the status of the pipeline would
+# depend on a race.
+needs_contains() {
+  local job="$1" wanted="$2"
+  job_field "$job" needs | tr ',' '\n' | tr -d ' []' | grep -xF "$wanted" >/dev/null
+}
+
 if [ -z "$workflow_file" ]; then
   echo "FAIL workflow-wiring: no workflow calls post-deploy-smoke.sh"
   failed=$((failed + 1))
@@ -251,7 +279,7 @@ else
   else
     missing=""
     for var in SMOKE_SSO_URL SMOKE_API_URL VITE_SSO_URL VITE_API_URL; do
-      printf '%s\n' "$smoke_body" | grep -q "$var" || missing="$missing $var"
+      grep -q "$var" <<<"$smoke_body" || missing="$missing $var"
     done
     if [ -n "$missing" ]; then
       echo "FAIL workflow-wiring: the post_deploy_smoke job does not pass:$missing"
@@ -264,12 +292,54 @@ else
 
   # The release publication waits for the smoke check: a declared service
   # that did not answer has to stop the promotion, not to run next to it.
-  release_body="$(job_body android_release)"
-  if ! printf '%s\n' "$release_body" | grep -qE '^ +needs: .*post_deploy_smoke'; then
+  if ! needs_contains android_release post_deploy_smoke; then
     echo "FAIL wiring-gate: the android_release job does not depend on post_deploy_smoke"
     failed=$((failed + 1))
   else
     echo "ok   wiring-gate"
+    passed=$((passed + 1))
+  fi
+
+  # The Play publication is a promotion too, so it waits for the same check.
+  # The check that failed has to block it. A check that did not run (nothing
+  # was deployed: the tag is not on main) does not block a publication that
+  # never had a deployment to verify.
+  if ! needs_contains android_play_publish post_deploy_smoke; then
+    echo "FAIL wiring-gate-play: the android_play_publish job does not depend on post_deploy_smoke"
+    failed=$((failed + 1))
+  else
+    echo "ok   wiring-gate-play-needs"
+    passed=$((passed + 1))
+  fi
+
+  # A failed dependency must not turn the check into a skip: when a deploy
+  # fails, the check has to run and fail, so the promotion stops. Only a
+  # condition that is false on its own (there was no deployment to verify)
+  # leaves the check skipped.
+  smoke_if="$(job_field post_deploy_smoke if)"
+  if ! printf '%s\n' "$smoke_if" | grep -F 'always()' >/dev/null; then
+    echo "FAIL wiring-gate-smoke-condition: the post_deploy_smoke condition does not run the check when a deploy failed"
+    failed=$((failed + 1))
+  else
+    echo "ok   wiring-gate-smoke-condition"
+    passed=$((passed + 1))
+  fi
+
+  play_if="$(job_field android_play_publish if)"
+  if [ -z "$play_if" ]; then
+    echo "FAIL wiring-gate-play: the android_play_publish job has no condition"
+    failed=$((failed + 1))
+  elif ! printf '%s\n' "$play_if" | grep -F 'needs.post_deploy_smoke.result' >/dev/null; then
+    echo "FAIL wiring-gate-play: the android_play_publish condition does not read the result of the smoke check"
+    failed=$((failed + 1))
+  elif printf '%s\n' "$play_if" | grep -F "'failure'" >/dev/null; then
+    echo "FAIL wiring-gate-play: the android_play_publish condition accepts a failed smoke check"
+    failed=$((failed + 1))
+  elif ! printf '%s\n' "$play_if" | grep -F "'success'" >/dev/null || ! printf '%s\n' "$play_if" | grep -F "'skipped'" >/dev/null; then
+    echo "FAIL wiring-gate-play: the android_play_publish condition does not accept the results of the smoke check"
+    failed=$((failed + 1))
+  else
+    echo "ok   wiring-gate-play-condition"
     passed=$((passed + 1))
   fi
 fi
@@ -277,7 +347,7 @@ fi
 # The mapping must use the exact name the script reads.
 mapping_case() {
   local name="$1" expected="$2"
-  if ! printf '%s\n' "$smoke_body" | grep -qF "$expected"; then
+  if ! grep -qF "$expected" <<<"$smoke_body"; then
     echo "FAIL $name: the post_deploy_smoke job does not map $expected"
     failed=$((failed + 1))
     return

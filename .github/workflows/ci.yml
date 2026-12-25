@@ -1045,21 +1045,31 @@ jobs:
   # writes data on the server, and the published bundle is inspected to
   # confirm that it carries the URL of the SSO it was built for.
   #
-  # The job stops the promotion: the release job `android_release` depends
-  # on this one, so a declared service that did not answer keeps the release
-  # from being published. It does not roll back: undoing the deploy stays a
-  # manual decision.
+  # The job stops the promotion: both publication jobs depend on this one
+  # (`android_release` and `android_play_publish`), so a declared service
+  # that did not answer keeps either publication from happening. It does
+  # not roll back: undoing the deploy stays a manual decision.
+  #
+  # The condition starts with `always()` on purpose: a deploy that failed
+  # would leave this job skipped, and a skipped check would let the
+  # promotion through. With `always()` the check still runs and fails, and
+  # the promotion stops. The check stays skipped only when there was no
+  # deployment to verify (the tag is not a release, or it is not on main).
   post_deploy_smoke:
     name: post_deploy_smoke
     runs-on: ubuntu-latest
     timeout-minutes: 10
     needs: [release_gate, backend_deploy, frontend_deploy]
-    if: startsWith(github.ref, 'refs/tags/v') && needs.release_gate.outputs.release == 'true' && needs.release_gate.outputs.on_main == 'true'
+    if: always() && startsWith(github.ref, 'refs/tags/v') && needs.release_gate.outputs.release == 'true' && needs.release_gate.outputs.on_main == 'true'
     steps:
       - uses: actions/checkout@v4
 
       - name: Download frontend bundle
         uses: actions/download-artifact@v4
+        # The download is tolerant: when a deploy failed there is no
+        # artifact, and the check reports that itself instead of the job
+        # dying on the download.
+        continue-on-error: true
         with:
           name: frontend-bundle
           path: bundle
@@ -1092,12 +1102,19 @@ jobs:
   #     bundle with the expected fingerprint before touching the Play API.
   #   - The bundle is signed inside the job (no artifact is reused) because
   #     the signature depends on the keystore secret.
+  #   - The upload waits for the post-deploy smoke check: a declared service
+  #     that did not answer has to stop the promotion, and this job is a
+  #     promotion. The condition accepts the two results that do not block
+  #     it: 'success' (the check ran and the services answered) and
+  #     'skipped' (the check did not run because nothing was deployed: the
+  #     tag is not on main, so there was no deployment to verify). A failed
+  #     check is not accepted and the publication does not happen.
   android_play_publish:
     name: android_play_publish
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    needs: [release_gate, frontend_test]
-    if: startsWith(github.ref, 'refs/tags/v') && needs.release_gate.outputs.stable_release == 'true'
+    needs: [release_gate, frontend_test, post_deploy_smoke]
+    if: always() && needs.release_gate.result == 'success' && needs.frontend_test.result == 'success' && startsWith(github.ref, 'refs/tags/v') && needs.release_gate.outputs.stable_release == 'true' && (needs.post_deploy_smoke.result == 'success' || needs.post_deploy_smoke.result == 'skipped')
     environment: production
     steps:
       # With full history: the preflight deduces the last published

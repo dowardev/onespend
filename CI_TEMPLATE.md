@@ -481,7 +481,9 @@ El SSO se consulta en una ruta read-only: el check nunca escribe datos en el ser
 
 Un servicio que no responde **detiene la promoción** (el run falla). No hace rollback: deshacer el deploy sigue siendo una decisión manual.
 
-**Test suite (26 casos)**: `.github/scripts/post-deploy-smoke.test.sh` reemplaza `curl` con un stub que reproduce cada respuesta (2xx, 404, 5xx, timeout) y asera mensaje, conteo de reintentos, servicios omitidos y exit code. El job `workflow_scripts` lo corre en **cada** workflow run.
+Las dos publicaciones dependen del check: `android_release` (la release) y `android_play_publish` (el AAB a la pista beta de Play) declaran `post_deploy_smoke` en su `needs`. La condición de cada una acepta los dos resultados que no la frenan: `success` (el check corrió y los servicios respondieron) y `skipped` (el check no corrió porque no hubo deploy: el tag no está en `main`, así que no había nada desplegado que verificar). Un check fallido no se acepta y la publicación no ocurre.
+
+**Test suite (29 casos)**: `.github/scripts/post-deploy-smoke.test.sh` reemplaza `curl` con un stub que reproduce cada respuesta (2xx, 404, 5xx, timeout) y asera mensaje, conteo de reintentos, servicios omitidos y exit code. El job `workflow_scripts` lo corre en **cada** workflow run.
 
 ---
 
@@ -502,9 +504,10 @@ Un servicio que no responde **detiene la promoción** (el run falla). No hace ro
   `config:cache` + `route:cache`.
 - Deploy frontend: `tar + scp` de `dist/`; variables `VITE_*` inyectadas via
   `env:` en el job de build.
-- Post-deploy: el job `post_deploy_smoke` (`needs: [backend_deploy, frontend_deploy]`)
+- Post-deploy: el job `post_deploy_smoke` (`needs: [release_gate, backend_deploy, frontend_deploy]`)
   verifica que los servicios declarados respondan y que el bundle publicado
-  lleve la URL del SSO. Solo en tags de release.
+  lleve la URL del SSO. Solo en tags de release. Las dos publicaciones
+  dependen de él: `android_release` y `android_play_publish`.
 - Rollback: `workflow_dispatch` con input `rollback_target` (backend, frontend,
   both) y `tag` opcional.
 

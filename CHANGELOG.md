@@ -10,7 +10,7 @@ SPDX-License-Identifier: AGPL-3.0-only
 
 ### Added
 - A release that publishes the server or the web now checks, after the deploy, that what it published answers: the SSO is asked on a read-only route, the backend is asked on its health route, and the published bundle is inspected to confirm that it carries the SSO URL it was built for. A service that was not declared is reported as skipped and does not stop the release; a declared service that does not answer stops the promotion. Transient answers (`408` and `429`) are retried before the release stops, and when two causes happen at once the final message names both. The check never writes data on the server and it does not roll back: undoing the deploy stays a manual decision (GitHub #20).
-- **`.github/workflows/ci.yml`**: a new `post_deploy_smoke` job runs after `backend_deploy` and `frontend_deploy`, and the `android_release` job, the one that publishes the release, depends on it, so a declared service that does not answer keeps the release from being published instead of letting it go forward next to the failure.
+- **`.github/workflows/ci.yml`**: a new `post_deploy_smoke` job runs after `backend_deploy` and `frontend_deploy`, and both publication jobs depend on it: `android_release`, the one that publishes the release, and `android_play_publish`, the one that uploads the AAB to the Play open testing track. A declared service that does not answer keeps either publication from happening instead of letting it go forward next to the failure.
 
 ## [v0.83.0] - 2026-12-19
 

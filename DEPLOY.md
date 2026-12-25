@@ -437,9 +437,14 @@ The SSO is probed on a read-only route: the check never writes data on the
 server. The published bundle is inspected too, to confirm that it carries the
 URL of the SSO it was built for.
 
-A service that does not answer stops the promotion: the `android_release` job,
-which publishes the release, depends on the smoke check, so a failed check
-keeps the release from being published. The check does **not** roll back:
+A service that does not answer stops the promotion: both publication jobs
+depend on the smoke check — `android_release`, which publishes the release,
+and `android_play_publish`, which uploads the AAB to the Play open testing
+track — so a failed check keeps either publication from happening. The
+condition of each job accepts the two results that do not block it:
+`success` (the check ran and the declared services answered) and `skipped`
+(the check did not run because nothing was deployed: the tag is not on main,
+so there was no deployment to verify). The check does **not** roll back:
 undoing the deploy stays a manual decision, through the `rollback_backend`
 and `rollback_frontend` jobs.
 
