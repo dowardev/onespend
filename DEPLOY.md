@@ -424,26 +424,69 @@ exit code.
 
 ### Post-deploy smoke check
 
-The script `.github/scripts/post-deploy-smoke.sh` checks that what the
-deployment published actually answers. It asserts only the services the
-deployment declared: a service with no URL is reported as skipped instead of
-failing the check.
+After the deploy, the `post_deploy_smoke` job checks that what was published
+actually answers. It asserts only the services the deployment declared: a
+service with no URL is reported as skipped instead of failing the release.
 
 | Service | Check | When it is skipped |
 | --- | --- | --- |
 | SSO | `GET {VITE_SSO_URL}/settings/public` (read-only route) | `VITE_SSO_URL` is empty |
 | Backend | `GET {VITE_API_URL}/up` (health route) | `VITE_API_URL` is empty |
+| Web | `GET {VITE_APP_URL}/` (public root) | `VITE_APP_URL` is empty |
+
+The backend health route lives **outside** the `/api` prefix: a base URL that
+ends with `/api` has that suffix removed before the `/up` path is appended.
+With `VITE_API_URL=https://api.example.com/api` the real request is
+`https://api.example.com/up`.
 
 The SSO is probed on a read-only route: the check never writes data on the
 server. The published bundle is inspected too, to confirm that it carries the
 URL of the SSO it was built for.
 
-A service that does not answer makes the check fail. The check does **not**
-roll back: undoing the deploy stays a manual decision, through the
-`rollback_backend` and `rollback_frontend` jobs.
+The probes do not accept any transport: only the scheme the deployment
+declared (a plain `http` URL may be upgraded to `https`, never downgraded),
+with a TLS 1.2 floor and up to three redirects. Every candidate is retried on
+its own: a `404` is a configuration error and is probed once, even when
+another candidate of the same service has to be retried. The text that comes
+from outside — the stderr of the probe or of `tar` — is sanitized before it
+enters a `::error::` annotation, so it cannot become another workflow
+command. The members of the bundle are listed before it is extracted: a
+member with an absolute path or with `..` is refused.
+
+A service that does not answer stops the promotion: both publication jobs
+depend on the smoke check — `android_release`, which publishes the release,
+and `android_play_publish`, which uploads the AAB to the Play open testing
+track — so a failed check keeps either publication from happening. Only
+`android_play_publish` reads the result of the check in its own condition:
+it accepts the two results that do not block it, `success` (the check ran
+and the declared services answered) and `skipped` (the check did not run:
+the tag is not a release on main, so there was no deployment to verify), and
+it never accepts `failure`. `android_release` does not read the result: it
+declares the check in `needs`, so it publishes only when the check succeeded,
+and a check that was skipped or that failed leaves the release unpublished.
+The check does **not** roll back:
+undoing the deploy stays a manual decision, through the `rollback_backend`
+and `rollback_frontend` jobs.
+
+The check also sees how the deploy jobs ended. When a deployment failed, the
+services that answer are the ones of the previous release, so the check
+stops instead of certifying a release that never landed. A deploy job that
+did not run stops the check for the same reason: the release was not
+deployed, and the services that answer are the ones of the previous
+release. The exception is a deployment that published no declared service:
+the services are optional, so a release that declares none of them has
+nothing of that deployment to certify, and the check reports it as skipped
+instead of failing the release. A deployment that did publish a declared
+service always has to have run.
 
 The check lives in `.github/scripts/post-deploy-smoke.sh` and it is covered by
-`.github/scripts/post-deploy-smoke.test.sh`.
+`.github/scripts/post-deploy-smoke.test.sh` (51 cases), which runs on every
+workflow run, pull requests and releases, in the `workflow_scripts` job.
+
+The web probe needs a repository variable: `VITE_APP_URL` holds the public URL
+of the deployed web (`https://onespend.dowar.xyz`). While it is empty the web
+is reported as skipped, like the other services; when it is set, a published
+frontend that does not answer stops the promotion too.
 
 ### Google Play Store publishing (open testing)
 
