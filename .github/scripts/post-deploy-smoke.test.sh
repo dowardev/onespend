@@ -377,6 +377,17 @@ job_body() {
   ' "$workflow_file"
 }
 
+# True when the given body configures the expected mapping. The commented
+# lines are discarded, so a mapping that only lives in a comment does not
+# configure the job and cannot satisfy a check.
+# The grep reads all of its input (no -q): a grep that exits on the first
+# match closes the pipe and, with pipefail, the status of the pipeline would
+# depend on a race.
+mapping_in_body() {
+  local body="$1" expected="$2"
+  printf '%s\n' "$body" | awk '/^[[:space:]]*#/ { next } { print }' | grep -F -- "$expected" >/dev/null
+}
+
 # Prints the value of a key of the job with the given name. The commented
 # lines are discarded, so a commented line cannot satisfy a check: the value
 # has to be in the job itself.
@@ -416,7 +427,7 @@ else
   else
     missing=""
     for var in SMOKE_SSO_URL SMOKE_API_URL SMOKE_WEB_URL VITE_SSO_URL VITE_API_URL VITE_APP_URL; do
-      grep -q "$var" <<<"$smoke_body" || missing="$missing $var"
+      mapping_in_body "$smoke_body" "$var" || missing="$missing $var"
     done
     if [ -n "$missing" ]; then
       echo "FAIL workflow-wiring: the post_deploy_smoke job does not pass:$missing"
@@ -484,7 +495,7 @@ fi
 # The mapping must use the exact name the script reads.
 mapping_case() {
   local name="$1" expected="$2"
-  if ! grep -qF "$expected" <<<"$smoke_body"; then
+  if ! mapping_in_body "$smoke_body" "$expected"; then
     echo "FAIL $name: the post_deploy_smoke job does not map $expected"
     failed=$((failed + 1))
     return
@@ -502,6 +513,20 @@ mapping_case "wiring-web-url" "SMOKE_WEB_URL: \${{ vars.VITE_APP_URL }}"
 # services of the previous release would certify a release that never landed.
 mapping_case "wiring-backend-deploy-result" "SMOKE_BACKEND_DEPLOY_RESULT: \${{ needs.backend_deploy.result }}"
 mapping_case "wiring-frontend-deploy-result" "SMOKE_FRONTEND_DEPLOY_RESULT: \${{ needs.frontend_deploy.result }}"
+
+# A mapping that only lives in a comment does not configure the job: the
+# check has to reject it, otherwise a commented-out mapping could pass the
+# wiring while the job runs without the variable it needs.
+commented_body="    env:
+      # SMOKE_SSO_URL: \${{ vars.VITE_SSO_URL }}
+"
+if mapping_in_body "$commented_body" "SMOKE_SSO_URL: \${{ vars.VITE_SSO_URL }}"; then
+  echo "FAIL wiring-mapping-comment: a commented mapping satisfies the check"
+  failed=$((failed + 1))
+else
+  echo "ok   wiring-mapping-comment"
+  passed=$((passed + 1))
+fi
 
 # The script has its own test and the pipeline runs it on every run.
 if ! grep -qF "post-deploy-smoke.test.sh" "$workflow_file"; then
