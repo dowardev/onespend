@@ -35,12 +35,16 @@ for arg in "$@"; do
   esac
 done
 printf '%s\n' "$url" >> "${SMOKE_STUB_LOG:-/dev/null}"
+if [ -n "${SMOKE_STUB_ARGS_LOG:-}" ]; then
+  printf '%s\n' "$*" >> "$SMOKE_STUB_ARGS_LOG"
+fi
 
 mode="${SMOKE_STUB_MODE:-ok}"
 case "$url" in
   *"/api/settings/public"*) mode="${SMOKE_STUB_SSO_API_MODE:-${SMOKE_STUB_SSO_MODE:-$mode}}" ;;
   *"/settings/public"*) mode="${SMOKE_STUB_SSO_MODE:-$mode}" ;;
   *"/up"*) mode="${SMOKE_STUB_API_MODE:-$mode}" ;;
+  *) mode="${SMOKE_STUB_WEB_MODE:-$mode}" ;;
 esac
 
 case "$mode" in
@@ -52,6 +56,11 @@ case "$mode" in
   servererror) printf '500' ;;
   refuse) echo "curl: (7) Failed to connect" >&2; exit 7 ;;
   timeout) echo "curl: (28) Operation timed out" >&2; exit 28 ;;
+  inject)
+    echo "curl: (7) Failed to connect" >&2
+    echo "::warning::injected by the transport" >&2
+    exit 7
+    ;;
 esac
 exit 0
 STUB
@@ -113,6 +122,20 @@ run_case "backend-skipped" 0 "skip the backend: no API URL was declared" \
 
 run_case "both-skipped" 0 "post-deploy smoke check OK" \
   SMOKE_SSO_URL="" SMOKE_API_URL=""
+
+# The deployed web is a service too: a frontend that is published but does
+# not answer has to stop the promotion. Without a declared URL the web is
+# skipped, like the other services.
+run_case "web-ok" 0 "the web answered https://app.example.com/ with HTTP 200" \
+  SMOKE_SSO_URL="https://sso.example.com/api" SMOKE_API_URL="https://api.example.com" \
+  SMOKE_WEB_URL="https://app.example.com"
+
+run_case "web-notfound" 1 "the web did not answer: HTTP 404" \
+  SMOKE_SSO_URL="https://sso.example.com/api" SMOKE_API_URL="https://api.example.com" \
+  SMOKE_WEB_URL="https://app.example.com" SMOKE_STUB_WEB_MODE=notfound
+
+run_case "web-skipped" 0 "skip the web: no web URL was declared" \
+  SMOKE_SSO_URL="https://sso.example.com/api" SMOKE_API_URL="https://api.example.com"
 
 # A route that is not there is a configuration error: the release stops and
 # the message names the status.
@@ -186,6 +209,68 @@ else
   passed=$((passed + 1))
 fi
 
+# The retries belong to the candidate that failed: a route that answers 404
+# is a configuration error and is probed once, even when another candidate of
+# the same service has to be retried.
+mixed_total=$(grep -c '/settings/public$' "$work_dir/log-sso-mixed-causes")
+mixed_api=$(grep -c '/api/settings/public$' "$work_dir/log-sso-mixed-causes")
+mixed_plain=$((mixed_total - mixed_api))
+if [ "$mixed_plain" != "1" ]; then
+  echo "FAIL retry-per-candidate: expected 1 attempt for the 404 candidate, got $mixed_plain"
+  failed=$((failed + 1))
+else
+  echo "ok   a 404 candidate is not probed again by another candidate's retry"
+  passed=$((passed + 1))
+fi
+if [ "$mixed_api" != "3" ]; then
+  echo "FAIL retry-per-candidate: expected 3 attempts for the 500 candidate, got $mixed_api"
+  failed=$((failed + 1))
+else
+  echo "ok   the retryable candidate is probed three times"
+  passed=$((passed + 1))
+fi
+
+# The probes do not accept any transport: only the scheme the deployment
+# declared is used, the TLS floor is 1.2 and the redirects are followed up to
+# three hops.
+env PATH="$bin_dir:$PATH" SMOKE_STUB_LOG="$work_dir/log-transport" \
+  SMOKE_STUB_ARGS_LOG="$work_dir/args-transport" SMOKE_RETRY_WAIT=0 \
+  SMOKE_SSO_URL="https://sso.example.com/api" SMOKE_API_URL="https://api.example.com" \
+  bash "$script" >/dev/null 2>&1
+transport_args="$(cat "$work_dir/args-transport")"
+for flag in --proto --tlsv1.2 --max-redirs; do
+  if ! grep -qF -- "$flag" <<<"$transport_args"; then
+    echo "FAIL transport-constraints: the probe does not use $flag"
+    failed=$((failed + 1))
+  else
+    echo "ok   transport-constraints ($flag)"
+    passed=$((passed + 1))
+  fi
+done
+
+# The text that comes from outside cannot turn into a workflow command: the
+# runner parses a line that starts with "::" as a command of its own.
+inject_output=$(env PATH="$bin_dir:$PATH" SMOKE_STUB_LOG="$work_dir/log-inject" \
+  SMOKE_RETRY_WAIT=0 SMOKE_SSO_URL="https://sso.example.com/api" \
+  SMOKE_API_URL="https://api.example.com" SMOKE_STUB_API_MODE=inject \
+  bash "$script" 2>&1)
+inject_code=$?
+if grep -q '^::warning::' <<<"$inject_output"; then
+  echo "FAIL annotation-sanitized: the text of the probe was printed as a workflow command"
+  failed=$((failed + 1))
+else
+  echo "ok   annotation-sanitized"
+  passed=$((passed + 1))
+fi
+if [ "$inject_code" != "1" ] || ! grep -qF "the backend did not answer" <<<"$inject_output"; then
+  echo "FAIL annotation-sanitized: the failure was not reported (exit $inject_code)"
+  echo "     output: $inject_output"
+  failed=$((failed + 1))
+else
+  echo "ok   annotation-sanitized-report"
+  passed=$((passed + 1))
+fi
+
 # The published bundle must carry the URL of the service it was built for.
 bundle_dir="$work_dir/bundle-src"
 mkdir -p "$bundle_dir/assets"
@@ -211,6 +296,24 @@ run_case "bundle-missing" 1 "does not exist" \
   SMOKE_SSO_URL="https://sso.example.com/api" SMOKE_API_URL="" \
   SMOKE_BUNDLE_ARCHIVE="$work_dir/no-bundle.tar.gz" \
   SMOKE_BUNDLE_URL="https://sso.example.com/api"
+
+# An archive that carries a member outside of its own directory is refused
+# before it is extracted: the member would write outside of the directory the
+# check extracted it into.
+tar -czPf "$work_dir/bundle-traversal.tar.gz" -C "$bundle_dir" \
+  --transform 's|^\./assets/app.js|../evil.js|' ./assets/app.js 2>/dev/null
+run_case "bundle-traversal" 1 "the published bundle carries a member outside of its own directory" \
+  SMOKE_SSO_URL="https://sso.example.com/api" SMOKE_API_URL="" \
+  SMOKE_BUNDLE_ARCHIVE="$work_dir/bundle-traversal.tar.gz" \
+  SMOKE_BUNDLE_URL="https://sso.example.com/api"
+
+if find "$work_dir" -maxdepth 2 -name 'evil.js' | grep -q . ; then
+  echo "FAIL bundle-traversal: the archive was extracted outside of its directory"
+  failed=$((failed + 1))
+else
+  echo "ok   bundle-traversal-not-extracted"
+  passed=$((passed + 1))
+fi
 
 # Without a bundle the check says so instead of pretending it verified one.
 run_case "bundle-skipped" 0 "skip the published bundle" \
@@ -294,7 +397,7 @@ else
     failed=$((failed + 1))
   else
     missing=""
-    for var in SMOKE_SSO_URL SMOKE_API_URL VITE_SSO_URL VITE_API_URL; do
+    for var in SMOKE_SSO_URL SMOKE_API_URL SMOKE_WEB_URL VITE_SSO_URL VITE_API_URL VITE_APP_URL; do
       grep -q "$var" <<<"$smoke_body" || missing="$missing $var"
     done
     if [ -n "$missing" ]; then
@@ -374,6 +477,7 @@ mapping_case() {
 
 mapping_case "wiring-sso-url" "SMOKE_SSO_URL: \${{ vars.VITE_SSO_URL }}"
 mapping_case "wiring-api-url" "SMOKE_API_URL: \${{ vars.VITE_API_URL }}"
+mapping_case "wiring-web-url" "SMOKE_WEB_URL: \${{ vars.VITE_APP_URL }}"
 
 # The check has to know how the deployment ended: without these two the
 # script cannot tell a failed deployment from a successful one, and the

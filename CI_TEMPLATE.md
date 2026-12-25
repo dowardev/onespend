@@ -476,8 +476,13 @@ Después del deploy, el job `post_deploy_smoke` verifica que lo publicado respon
 |----------|---------------|-----------------|
 | SSO | `GET {VITE_SSO_URL}/settings/public` (ruta read-only) | `VITE_SSO_URL` vacía |
 | Backend | `GET {VITE_API_URL}/up` (health route) | `VITE_API_URL` vacía |
+| Web | `GET {VITE_APP_URL}/` (raíz pública) | `VITE_APP_URL` vacía |
+
+La ruta del backend vive **fuera** del prefijo `/api`: si la URL base termina en `/api`, el sufijo se quita antes de agregar `/up`. Con `VITE_API_URL=https://api.example.com/api` la request real es `https://api.example.com/up`.
 
 El SSO se consulta en una ruta read-only: el check nunca escribe datos en el server. Además se inspecciona el bundle publicado, para confirmar que lleva la URL del SSO con el que fue compilado.
+
+Los probes no aceptan cualquier transporte: solo el esquema que declaró el deploy (una URL `http` puede subir a `https`, nunca bajar), con piso de TLS 1.2 y hasta tres redirects. Cada candidato se reintenta por separado: un `404` es un error de configuración y se consulta una sola vez, aunque otro candidato de la misma servicio sí se reintente. El texto que viene de afuera (el stderr del probe o del `tar`) se sanea antes de entrar en una anotación `::error::`, así que no puede convertirse en otro comando del workflow. Los miembros del bundle se listan antes de extraerlo: un miembro con ruta absoluta o con `..` se rechaza.
 
 Un servicio que no responde **detiene la promoción** (el run falla). No hace rollback: deshacer el deploy sigue siendo una decisión manual.
 
@@ -485,7 +490,7 @@ Las dos publicaciones dependen del check: `android_release` (la release) y `andr
 
 El check también ve cómo terminaron los jobs de deploy. Cuando un deploy falló, los servicios que responden son los de la release anterior, así que el check frena en vez de certificar una release que nunca llegó. Un deploy que no corrió no deja nada que verificar y no frena la release.
 
-**Test suite (34 casos)**: `.github/scripts/post-deploy-smoke.test.sh` reemplaza `curl` con un stub que reproduce cada respuesta (2xx, 404, 5xx, timeout) y asera mensaje, conteo de reintentos, servicios omitidos, resultado del deploy y exit code. El job `workflow_scripts` lo corre en **cada** workflow run.
+**Test suite (47 casos)**: `.github/scripts/post-deploy-smoke.test.sh` reemplaza `curl` con un stub que reproduce cada respuesta (2xx, 404, 5xx, timeout) y asera mensaje, conteo de reintentos, servicios omitidos, resultado del deploy, restricciones del transporte, sanitizado de las anotaciones, miembros de un bundle que escapan de su directorio y exit code. El job `workflow_scripts` lo corre en **cada** workflow run.
 
 ---
 

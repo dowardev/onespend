@@ -432,10 +432,26 @@ service with no URL is reported as skipped instead of failing the release.
 | --- | --- | --- |
 | SSO | `GET {VITE_SSO_URL}/settings/public` (read-only route) | `VITE_SSO_URL` is empty |
 | Backend | `GET {VITE_API_URL}/up` (health route) | `VITE_API_URL` is empty |
+| Web | `GET {VITE_APP_URL}/` (public root) | `VITE_APP_URL` is empty |
+
+The backend health route lives **outside** the `/api` prefix: a base URL that
+ends with `/api` has that suffix removed before the `/up` path is appended.
+With `VITE_API_URL=https://api.example.com/api` the real request is
+`https://api.example.com/up`.
 
 The SSO is probed on a read-only route: the check never writes data on the
 server. The published bundle is inspected too, to confirm that it carries the
 URL of the SSO it was built for.
+
+The probes do not accept any transport: only the scheme the deployment
+declared (a plain `http` URL may be upgraded to `https`, never downgraded),
+with a TLS 1.2 floor and up to three redirects. Every candidate is retried on
+its own: a `404` is a configuration error and is probed once, even when
+another candidate of the same service has to be retried. The text that comes
+from outside — the stderr of the probe or of `tar` — is sanitized before it
+enters a `::error::` annotation, so it cannot become another workflow
+command. The members of the bundle are listed before it is extracted: a
+member with an absolute path or with `..` is refused.
 
 A service that does not answer stops the promotion: both publication jobs
 depend on the smoke check — `android_release`, which publishes the release,
@@ -454,8 +470,13 @@ stops instead of certifying a release that never landed. A deploy job that
 did not run leaves nothing to verify and does not stop the release.
 
 The check lives in `.github/scripts/post-deploy-smoke.sh` and it is covered by
-`.github/scripts/post-deploy-smoke.test.sh`, which runs on every workflow run,
-pull requests and releases, in the `workflow_scripts` job.
+`.github/scripts/post-deploy-smoke.test.sh` (47 cases), which runs on every
+workflow run, pull requests and releases, in the `workflow_scripts` job.
+
+The web probe needs a repository variable: `VITE_APP_URL` holds the public URL
+of the deployed web (`https://onespend.dowar.xyz`). While it is empty the web
+is reported as skipped, like the other services; when it is set, a published
+frontend that does not answer stops the promotion too.
 
 ### Google Play Store publishing (open testing)
 

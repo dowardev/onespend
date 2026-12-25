@@ -1085,6 +1085,7 @@ jobs:
           SMOKE_FRONTEND_DEPLOY_RESULT: ${{ needs.frontend_deploy.result }}
           SMOKE_SSO_URL: ${{ vars.VITE_SSO_URL }}
           SMOKE_API_URL: ${{ vars.VITE_API_URL }}
+          SMOKE_WEB_URL: ${{ vars.VITE_APP_URL }}
           SMOKE_BUNDLE_ARCHIVE: ${{ github.workspace }}/bundle/dist.tar.gz
           SMOKE_BUNDLE_URL: ${{ vars.VITE_SSO_URL }}
         run: bash .github/scripts/post-deploy-smoke.sh
