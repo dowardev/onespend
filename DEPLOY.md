@@ -456,11 +456,15 @@ member with an absolute path or with `..` is refused.
 A service that does not answer stops the promotion: both publication jobs
 depend on the smoke check — `android_release`, which publishes the release,
 and `android_play_publish`, which uploads the AAB to the Play open testing
-track — so a failed check keeps either publication from happening. The
-condition of each job accepts the two results that do not block it:
-`success` (the check ran and the declared services answered) and `skipped`
-(the check did not run because nothing was deployed: the tag is not on main,
-so there was no deployment to verify). The check does **not** roll back:
+track — so a failed check keeps either publication from happening. Only
+`android_play_publish` reads the result of the check in its own condition:
+it accepts the two results that do not block it, `success` (the check ran
+and the declared services answered) and `skipped` (the check did not run:
+the tag is not a release on main, so there was no deployment to verify), and
+it never accepts `failure`. `android_release` does not read the result: it
+declares the check in `needs`, so it publishes only when the check succeeded,
+and a check that was skipped or that failed leaves the release unpublished.
+The check does **not** roll back:
 undoing the deploy stays a manual decision, through the `rollback_backend`
 and `rollback_frontend` jobs.
 
@@ -476,7 +480,7 @@ instead of failing the release. A deployment that did publish a declared
 service always has to have run.
 
 The check lives in `.github/scripts/post-deploy-smoke.sh` and it is covered by
-`.github/scripts/post-deploy-smoke.test.sh` (50 cases), which runs on every
+`.github/scripts/post-deploy-smoke.test.sh` (51 cases), which runs on every
 workflow run, pull requests and releases, in the `workflow_scripts` job.
 
 The web probe needs a repository variable: `VITE_APP_URL` holds the public URL
