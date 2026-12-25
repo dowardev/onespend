@@ -468,6 +468,32 @@ Antes de cualquier build, el job `ssh_preflight` ejecuta este script. Clasifica 
 
 ---
 
+## Post-deploy smoke check (`.github/scripts/post-deploy-smoke.sh`)
+
+Después del deploy, el job `post_deploy_smoke` verifica que lo publicado responda. Solo afirma sobre los servicios **declarados**: un servicio sin URL se reporta como `skip` y nunca frena la release.
+
+| Servicio | Comprobación | Cuándo se omite |
+|----------|---------------|-----------------|
+| SSO | `GET {VITE_SSO_URL}/settings/public` (ruta read-only) | `VITE_SSO_URL` vacía |
+| Backend | `GET {VITE_API_URL}/up` (health route) | `VITE_API_URL` vacía |
+| Web | `GET {VITE_APP_URL}/` (raíz pública) | `VITE_APP_URL` vacía |
+
+La ruta del backend vive **fuera** del prefijo `/api`: si la URL base termina en `/api`, el sufijo se quita antes de agregar `/up`. Con `VITE_API_URL=https://api.example.com/api` la request real es `https://api.example.com/up`.
+
+El SSO se consulta en una ruta read-only: el check nunca escribe datos en el server. Además se inspecciona el bundle publicado, para confirmar que lleva la URL del SSO con el que fue compilado.
+
+Los probes no aceptan cualquier transporte: solo el esquema que declaró el deploy (una URL `http` puede subir a `https`, nunca bajar), con piso de TLS 1.2 y hasta tres redirects. Cada candidato se reintenta por separado: un `404` es un error de configuración y se consulta una sola vez, aunque otro candidato de la misma servicio sí se reintente. El texto que viene de afuera (el stderr del probe o del `tar`) se sanea antes de entrar en una anotación `::error::`, así que no puede convertirse en otro comando del workflow. Los miembros del bundle se listan antes de extraerlo: un miembro con ruta absoluta o con `..` se rechaza.
+
+Un servicio que no responde **detiene la promoción** (el run falla). No hace rollback: deshacer el deploy sigue siendo una decisión manual.
+
+Las dos publicaciones dependen del check: `android_release` (la release) y `android_play_publish` (el AAB a la pista beta de Play) declaran `post_deploy_smoke` en su `needs`, así que un check fallido impide cualquiera de las dos publicaciones. Solo `android_play_publish` lee el resultado del check en su propia condición: acepta los dos resultados que no la frenan, `success` (el check corrió y los servicios declarados respondieron) y `skipped` (el check no corrió: el tag no es una release en `main`, así que no había nada desplegado que verificar), y nunca acepta `failure`. `android_release` no lee el resultado: depende del check, así que publica solo cuando el check terminó con `success`, y un check omitido o fallido deja la release sin publicar.
+
+El check también ve cómo terminaron los jobs de deploy. Cuando un deploy falló, los servicios que responden son los de la release anterior, así que el check frena en vez de certificar una release que nunca llegó. Un deploy que no corrió frena por la misma razón: la release no se desplegó, así que los servicios que responden son los de la release anterior. La excepción es un deploy que no publicó ningún servicio declarado: los servicios son opcionales, así que una release que no declara ninguno no tiene nada de ese deploy que certificar, y el check lo reporta como omitido en vez de frenar la release. Un deploy que sí publicó un servicio declarado siempre tiene que haber corrido.
+
+**Test suite (51 casos)**: `.github/scripts/post-deploy-smoke.test.sh` reemplaza `curl` con un stub que reproduce cada respuesta (2xx, 404, 5xx, timeout) y asera mensaje, conteo de reintentos, servicios omitidos, resultado del deploy, restricciones del transporte, sanitizado de las anotaciones, miembros de un bundle que escapan de su directorio y exit code. El job `workflow_scripts` lo corre en **cada** workflow run.
+
+---
+
 ## Adaptaciones por stack
 
 ### Monorepo Laravel + Ionic (oneSpend)
@@ -485,6 +511,10 @@ Antes de cualquier build, el job `ssh_preflight` ejecuta este script. Clasifica 
   `config:cache` + `route:cache`.
 - Deploy frontend: `tar + scp` de `dist/`; variables `VITE_*` inyectadas via
   `env:` en el job de build.
+- Post-deploy: el job `post_deploy_smoke` (`needs: [release_gate, backend_deploy, frontend_deploy]`)
+  verifica que los servicios declarados respondan y que el bundle publicado
+  lleve la URL del SSO. Solo en tags de release. Las dos publicaciones
+  dependen de él: `android_release` y `android_play_publish`.
 - Rollback: `workflow_dispatch` con input `rollback_target` (backend, frontend,
   both) y `tag` opcional.
 
@@ -504,7 +534,7 @@ y no son un deploy web. Revisitar cuando haya runners dedicados.
 Workflow `ci.yml`:
 
 ```
-  release_gate | backend_lint | frontend_lint | backend_test | frontend_test | backend_build | frontend_build | ssh_preflight | workflow_scripts | backend_deploy | frontend_deploy | rollback_backend | rollback_frontend
+  release_gate | backend_lint | frontend_lint | backend_test | frontend_test | backend_build | frontend_build | ssh_preflight | workflow_scripts | backend_deploy | frontend_deploy | post_deploy_smoke | rollback_backend | rollback_frontend
 ```
 
 ---
