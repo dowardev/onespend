@@ -1052,9 +1052,14 @@ jobs:
   #
   # The condition starts with `always()` on purpose: a deploy that failed
   # would leave this job skipped, and a skipped check would let the
-  # promotion through. With `always()` the check still runs and fails, and
-  # the promotion stops. The check stays skipped only when there was no
+  # promotion through. With `always()` the check still runs, and the
+  # promotion stops. The check stays skipped only when there was no
   # deployment to verify (the tag is not a release, or it is not on main).
+  #
+  # The job also receives how the deploy jobs ended: when a deployment
+  # failed, the services that answer are the ones of the previous release,
+  # and the check would certify a release that never landed. The script
+  # stops the check when a deploy job did not succeed.
   post_deploy_smoke:
     name: post_deploy_smoke
     runs-on: ubuntu-latest
@@ -1076,6 +1081,8 @@ jobs:
 
       - name: Check that the deployed services answer
         env:
+          SMOKE_BACKEND_DEPLOY_RESULT: ${{ needs.backend_deploy.result }}
+          SMOKE_FRONTEND_DEPLOY_RESULT: ${{ needs.frontend_deploy.result }}
           SMOKE_SSO_URL: ${{ vars.VITE_SSO_URL }}
           SMOKE_API_URL: ${{ vars.VITE_API_URL }}
           SMOKE_BUNDLE_ARCHIVE: ${{ github.workspace }}/bundle/dist.tar.gz

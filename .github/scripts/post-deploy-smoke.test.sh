@@ -216,6 +216,22 @@ run_case "bundle-missing" 1 "does not exist" \
 run_case "bundle-skipped" 0 "skip the published bundle" \
   SMOKE_SSO_URL="https://sso.example.com/api" SMOKE_API_URL=""
 
+# A deployment that failed cannot be certified: the services that answer may
+# be the ones of the previous release, so the check stops the promotion.
+run_case "deploy-failed" 1 "the backend_deploy job finished as 'failure'" \
+  SMOKE_SSO_URL="https://sso.example.com/api" SMOKE_API_URL="https://api.example.com" \
+  SMOKE_BACKEND_DEPLOY_RESULT=failure
+
+run_case "frontend-deploy-failed" 1 "the frontend_deploy job finished as 'failure'" \
+  SMOKE_SSO_URL="https://sso.example.com/api" SMOKE_API_URL="https://api.example.com" \
+  SMOKE_FRONTEND_DEPLOY_RESULT=failure
+
+# A deployment that did not run leaves nothing to verify: the check says so
+# and does not fail the release.
+run_case "deploy-not-run" 0 "post-deploy smoke check OK" \
+  SMOKE_SSO_URL="https://sso.example.com/api" SMOKE_API_URL="https://api.example.com" \
+  SMOKE_BACKEND_DEPLOY_RESULT=skipped SMOKE_FRONTEND_DEPLOY_RESULT=skipped
+
 # The workflow that calls the script must map the declared variables to the
 # names the script reads: a typo would only surface at deploy time otherwise.
 # The mapping is checked inside the job that runs the script and not in the
@@ -358,6 +374,12 @@ mapping_case() {
 
 mapping_case "wiring-sso-url" "SMOKE_SSO_URL: \${{ vars.VITE_SSO_URL }}"
 mapping_case "wiring-api-url" "SMOKE_API_URL: \${{ vars.VITE_API_URL }}"
+
+# The check has to know how the deployment ended: without these two the
+# script cannot tell a failed deployment from a successful one, and the
+# services of the previous release would certify a release that never landed.
+mapping_case "wiring-backend-deploy-result" "SMOKE_BACKEND_DEPLOY_RESULT: \${{ needs.backend_deploy.result }}"
+mapping_case "wiring-frontend-deploy-result" "SMOKE_FRONTEND_DEPLOY_RESULT: \${{ needs.frontend_deploy.result }}"
 
 # The script has its own test and the pipeline runs it on every run.
 if ! grep -qF "post-deploy-smoke.test.sh" "$workflow_file"; then

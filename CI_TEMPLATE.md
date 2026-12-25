@@ -483,7 +483,9 @@ Un servicio que no responde **detiene la promoción** (el run falla). No hace ro
 
 Las dos publicaciones dependen del check: `android_release` (la release) y `android_play_publish` (el AAB a la pista beta de Play) declaran `post_deploy_smoke` en su `needs`. La condición de cada una acepta los dos resultados que no la frenan: `success` (el check corrió y los servicios respondieron) y `skipped` (el check no corrió porque no hubo deploy: el tag no está en `main`, así que no había nada desplegado que verificar). Un check fallido no se acepta y la publicación no ocurre.
 
-**Test suite (29 casos)**: `.github/scripts/post-deploy-smoke.test.sh` reemplaza `curl` con un stub que reproduce cada respuesta (2xx, 404, 5xx, timeout) y asera mensaje, conteo de reintentos, servicios omitidos y exit code. El job `workflow_scripts` lo corre en **cada** workflow run.
+El check también ve cómo terminaron los jobs de deploy. Cuando un deploy falló, los servicios que responden son los de la release anterior, así que el check frena en vez de certificar una release que nunca llegó. Un deploy que no corrió no deja nada que verificar y no frena la release.
+
+**Test suite (34 casos)**: `.github/scripts/post-deploy-smoke.test.sh` reemplaza `curl` con un stub que reproduce cada respuesta (2xx, 404, 5xx, timeout) y asera mensaje, conteo de reintentos, servicios omitidos, resultado del deploy y exit code. El job `workflow_scripts` lo corre en **cada** workflow run.
 
 ---
 

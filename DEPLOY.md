@@ -448,6 +448,11 @@ so there was no deployment to verify). The check does **not** roll back:
 undoing the deploy stays a manual decision, through the `rollback_backend`
 and `rollback_frontend` jobs.
 
+The check also sees how the deploy jobs ended. When a deployment failed, the
+services that answer are the ones of the previous release, so the check
+stops instead of certifying a release that never landed. A deploy job that
+did not run leaves nothing to verify and does not stop the release.
+
 The check lives in `.github/scripts/post-deploy-smoke.sh` and it is covered by
 `.github/scripts/post-deploy-smoke.test.sh`, which runs on every workflow run,
 pull requests and releases, in the `workflow_scripts` job.

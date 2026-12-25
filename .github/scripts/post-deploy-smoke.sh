@@ -34,6 +34,10 @@
 #   SMOKE_BUNDLE_ARCHIVE    optional. Path of the published frontend bundle
 #                           (a tar.gz or a directory).
 #   SMOKE_BUNDLE_URL        optional. URL the published bundle must carry.
+#   SMOKE_BACKEND_DEPLOY_RESULT  optional. How the backend deploy job ended
+#                           (success, skipped, failure, cancelled). When it
+#                           is not success the check stops the promotion.
+#   SMOKE_FRONTEND_DEPLOY_RESULT optional. How the frontend deploy job ended.
 #
 # Exit code 0 when every declared service answered.
 
@@ -181,6 +185,40 @@ check_bundle() {
   echo "::error::the published bundle does not carry $bundle_url" >&2
   return 1
 }
+
+# The check only certifies a release whose deployment succeeded. When a
+# deploy job failed, the services that answer are the ones of the previous
+# release: the check would pass for a release that never landed. The
+# workflow passes the result of each deploy job.
+check_deploy_result() {
+  local name="$1" result="$2"
+
+  [ -n "$result" ] || return 0
+
+  case "$result" in
+    success) ;;
+    skipped)
+      echo "the $name job did not run: there is no deployment to verify"
+      ;;
+    *)
+      echo "::error::the $name job finished as '$result': the deployed services cannot certify this release" >&2
+      return 1
+      ;;
+  esac
+
+  return 0
+}
+
+# The deployment comes first: a failed deployment is not certifiable, and
+# probing it would only find the services of the previous release.
+deploy_failures=0
+check_deploy_result "backend_deploy" "${SMOKE_BACKEND_DEPLOY_RESULT:-}" || deploy_failures=$((deploy_failures + 1))
+check_deploy_result "frontend_deploy" "${SMOKE_FRONTEND_DEPLOY_RESULT:-}" || deploy_failures=$((deploy_failures + 1))
+
+if [ "$deploy_failures" -gt 0 ]; then
+  echo "::error::the post-deploy smoke check failed: $deploy_failures deployment job(s) did not succeed" >&2
+  exit 1
+fi
 
 failures=0
 
