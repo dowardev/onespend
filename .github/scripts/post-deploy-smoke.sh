@@ -235,14 +235,23 @@ check_bundle() {
 # deploy job failed or did not run, the services that answer are the ones
 # of the previous release: the check would pass for a release that never
 # landed. The workflow passes the result of each deploy job.
+#
+# The services are optional, so a deployment that published no declared
+# service has nothing of this release to certify: that deployment is
+# skipped instead of failing the release. A deployment that did publish a
+# declared service has to have run.
 check_deploy_result() {
-  local name="$1" result="$2"
+  local name="$1" result="$2" declared="$3"
 
   [ -n "$result" ] || return 0
 
   case "$result" in
     success) ;;
     skipped)
+      if [ "$declared" != "yes" ]; then
+        echo "skip the $name job: it did not run and it published no declared service"
+        return 0
+      fi
       # A deploy job that did not run did not deploy this release: the
       # services that answer are the ones of the previous release, so they
       # cannot certify this one.
@@ -258,11 +267,23 @@ check_deploy_result() {
   return 0
 }
 
+# A deployment that publishes a declared service cannot be left out: the
+# declared service has to be the one of this release. The backend job also
+# publishes the SSO, so both declarations count for it.
+backend_declared=no
+if [ -n "$api_base" ] || [ -n "$sso_base" ]; then
+  backend_declared=yes
+fi
+web_declared=no
+if [ -n "$web_base" ]; then
+  web_declared=yes
+fi
+
 # The deployment comes first: a failed deployment is not certifiable, and
 # probing it would only find the services of the previous release.
 deploy_failures=0
-check_deploy_result "backend_deploy" "${SMOKE_BACKEND_DEPLOY_RESULT:-}" || deploy_failures=$((deploy_failures + 1))
-check_deploy_result "frontend_deploy" "${SMOKE_FRONTEND_DEPLOY_RESULT:-}" || deploy_failures=$((deploy_failures + 1))
+check_deploy_result "backend_deploy" "${SMOKE_BACKEND_DEPLOY_RESULT:-}" "$backend_declared" || deploy_failures=$((deploy_failures + 1))
+check_deploy_result "frontend_deploy" "${SMOKE_FRONTEND_DEPLOY_RESULT:-}" "$web_declared" || deploy_failures=$((deploy_failures + 1))
 
 if [ "$deploy_failures" -gt 0 ]; then
   fail "the post-deploy smoke check failed: $deploy_failures deployment job(s) did not succeed"

@@ -469,10 +469,14 @@ services that answer are the ones of the previous release, so the check
 stops instead of certifying a release that never landed. A deploy job that
 did not run stops the check for the same reason: the release was not
 deployed, and the services that answer are the ones of the previous
-release.
+release. The exception is a deployment that published no declared service:
+the services are optional, so a release that declares none of them has
+nothing of that deployment to certify, and the check reports it as skipped
+instead of failing the release. A deployment that did publish a declared
+service always has to have run.
 
 The check lives in `.github/scripts/post-deploy-smoke.sh` and it is covered by
-`.github/scripts/post-deploy-smoke.test.sh` (48 cases), which runs on every
+`.github/scripts/post-deploy-smoke.test.sh` (50 cases), which runs on every
 workflow run, pull requests and releases, in the `workflow_scripts` job.
 
 The web probe needs a repository variable: `VITE_APP_URL` holds the public URL

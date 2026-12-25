@@ -338,6 +338,19 @@ run_case "deploy-not-run" 1 "the backend_deploy job did not run" \
 
 run_case "frontend-deploy-not-run" 1 "the frontend_deploy job did not run" \
   SMOKE_SSO_URL="https://sso.example.com/api" SMOKE_API_URL="https://api.example.com" \
+  SMOKE_WEB_URL="https://app.example.com" \
+  SMOKE_BACKEND_DEPLOY_RESULT=success SMOKE_FRONTEND_DEPLOY_RESULT=skipped
+
+# A deployment that did not run and that published no declared service is
+# skipped: the services are optional, so a release that declares none of
+# them has nothing of that deployment to certify.
+run_case "optional-backend-deploy-not-run" 0 "skip the backend_deploy job" \
+  SMOKE_SSO_URL="" SMOKE_API_URL="" SMOKE_WEB_URL="https://app.example.com" \
+  SMOKE_BACKEND_DEPLOY_RESULT=skipped SMOKE_FRONTEND_DEPLOY_RESULT=success
+
+run_case "optional-web-deploy-not-run" 0 "skip the frontend_deploy job" \
+  SMOKE_SSO_URL="https://sso.example.com/api" SMOKE_API_URL="https://api.example.com" \
+  SMOKE_WEB_URL="" \
   SMOKE_BACKEND_DEPLOY_RESULT=success SMOKE_FRONTEND_DEPLOY_RESULT=skipped
 
 # The workflow that calls the script must map the declared variables to the
