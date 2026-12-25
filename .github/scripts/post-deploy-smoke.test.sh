@@ -377,13 +377,15 @@ job_body() {
   ' "$workflow_file"
 }
 
-# True when the given body configures the expected mapping. The commented
-# lines are discarded, so a mapping that only lives in a comment does not
-# configure the job and cannot satisfy a check.
+# True when the given body contains the expected token. The commented lines
+# are discarded, so a token that only lives in a comment does not configure
+# the job and cannot satisfy a check.
+# This is a token presence check, not a mapping validation: the caller passes
+# the token it expects to find (a variable name or a full mapping fragment).
 # The grep reads all of its input (no -q): a grep that exits on the first
 # match closes the pipe and, with pipefail, the status of the pipeline would
 # depend on a race.
-mapping_in_body() {
+body_contains_token() {
   local body="$1" expected="$2"
   printf '%s\n' "$body" | awk '/^[[:space:]]*#/ { next } { print }' | grep -F -- "$expected" >/dev/null
 }
@@ -427,7 +429,7 @@ else
   else
     missing=""
     for var in SMOKE_SSO_URL SMOKE_API_URL SMOKE_WEB_URL VITE_SSO_URL VITE_API_URL VITE_APP_URL; do
-      mapping_in_body "$smoke_body" "$var" || missing="$missing $var"
+      body_contains_token "$smoke_body" "$var" || missing="$missing $var"
     done
     if [ -n "$missing" ]; then
       echo "FAIL workflow-wiring: the post_deploy_smoke job does not pass:$missing"
@@ -495,7 +497,7 @@ fi
 # The mapping must use the exact name the script reads.
 mapping_case() {
   local name="$1" expected="$2"
-  if ! mapping_in_body "$smoke_body" "$expected"; then
+  if ! body_contains_token "$smoke_body" "$expected"; then
     echo "FAIL $name: the post_deploy_smoke job does not map $expected"
     failed=$((failed + 1))
     return
@@ -520,7 +522,7 @@ mapping_case "wiring-frontend-deploy-result" "SMOKE_FRONTEND_DEPLOY_RESULT: \${{
 commented_body="    env:
       # SMOKE_SSO_URL: \${{ vars.VITE_SSO_URL }}
 "
-if mapping_in_body "$commented_body" "SMOKE_SSO_URL: \${{ vars.VITE_SSO_URL }}"; then
+if body_contains_token "$commented_body" "SMOKE_SSO_URL: \${{ vars.VITE_SSO_URL }}"; then
   echo "FAIL wiring-mapping-comment: a commented mapping satisfies the check"
   failed=$((failed + 1))
 else
