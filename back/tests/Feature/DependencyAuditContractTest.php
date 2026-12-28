@@ -13,12 +13,16 @@ class DependencyAuditContractTest extends TestCase
     /**
      * The first version that carries the upstream fixes of both advisories.
      *
-     * PKSA-q5t3-8g8c-p7t9 (SMTP command injection through an unfolded CRLF) and
-     * PKSA-vkg8-98zx-4wms (quadratic CPU use in RFCValidation) reach every release
-     * of the package up to 4.0.5. The advisory database describes them as affecting
-     * the releases up to 4.0.5, but the upstream fixes only land in 4.0.7: 4.0.6
-     * still accepts a quoted local part with an unfolded CRLF and still has no
-     * quadratic guard, so 4.0.6 would pass the audit and stay injectable.
+     * PKSA-q5t3-8g8c-p7t9 (SMTP command injection through an unfolded CRLF in a
+     * quoted local part) and PKSA-vkg8-98zx-4wms (quadratic CPU use on long
+     * Unicode domain labels) reach every release of the package up to 4.0.5.
+     *
+     * The advisory database describes them as affecting the releases up to
+     * 4.0.5, but the upstream fixes only land in 4.0.7. Between 4.0.6 and
+     * 4.0.7 the parser changes (Comment, DomainLiteral, DomainPart and
+     * DoubleQuote): 4.0.6 still accepts a quoted local part with an unfolded
+     * CRLF and still lacks the length bail-outs of the domain parsing, so a
+     * lockfile on 4.0.6 passes the audit and stays injectable.
      */
     private const FIRST_CLEARED_VERSION = '4.0.7';
 
