@@ -9,7 +9,7 @@
 // active locale is read through `useI18n` so vue-i18n's reactivity
 // covers both the template and the persistence side.
 
-import { computed, type ComputedRef } from 'vue';
+import { computed, type ComputedRef, type WritableComputedRef } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { configDb } from '@/db/controllers/configDb';
 import {
@@ -19,6 +19,12 @@ import {
 } from '@/i18n';
 
 const LANGUAGE_OVERRIDE_KEY = 'languageOverride';
+
+// vue-i18n types the locale of `useI18n()` as a ref of a literal locale
+// when the generics are not provided, while the runtime value is a plain
+// string ref. The locale is narrowed to `AppLocale` further down, so the
+// ref is typed as a string ref here.
+type I18nLocaleRef = WritableComputedRef<string>;
 
 function isAppLocale(value: unknown): value is AppLocale {
   return value === 'es' || value === 'en';
@@ -73,13 +79,13 @@ export function useLocale(): {
   // when the plugin is not installed so the production path stays the
   // same (call `useI18n()` first, only fall back if it throws).
   let t: ReturnType<typeof useI18n>['t'];
-  let i18nLocale: ReturnType<typeof useI18n>['locale'];
+  let i18nLocale: I18nLocaleRef;
   try {
     const i18n = useI18n();
     t = i18n.t;
     i18nLocale = i18n.locale;
   } catch {
-    const fallback = (globalThis as { __i18n?: { global: { t: ReturnType<typeof useI18n>['t']; locale: ReturnType<typeof useI18n>['locale'] } } }).__i18n;
+    const fallback = (globalThis as { __i18n?: { global: { t: ReturnType<typeof useI18n>['t']; locale: I18nLocaleRef } } }).__i18n;
     if (!fallback) throw new Error('useLocale requires vue-i18n to be installed (or test-setup.ts to attach __i18n)');
     t = fallback.global.t;
     i18nLocale = fallback.global.locale;

@@ -774,11 +774,6 @@ export class SyncQueueService {
     }
   }
 
-  private async removeFromQueue(params: { id: string }): Promise<void> {
-    const { id } = params;
-    await syncQueueDb.delete({ id });
-  }
-
   /**
    * Cancels the pending debounce push. Used when the connectivity drops:
    * the debounce cannot push anything offline, and the scheduler owns the

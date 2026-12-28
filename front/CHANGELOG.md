@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Four regression guards for the dependency drain: `front/tests/unit/xlsxExportContract.spec.ts` pins the spreadsheet calls the statistics controller makes and the name and the cells of the file it writes, `front/tests/unit/dependencyAuditWorkflow.spec.ts` pins the way the daily audit workflow reads the report of each audit, `front/tests/unit/pnpmOverridesContract.spec.ts` pins that every scoped override targets a parent that is really in the lockfile and a version that is really resolved, and `front/tests/unit/capacitorGradlePaths.spec.ts` pins that the generated Capacitor settings point at the installed plugins.
+
+### Changed
+- The frontend dependencies are drained of their known advisories: `front/pnpm-lock.yaml` now reports zero advisories, measured with `pnpm audit`. The tools that had no version without a known advisory moved to a new major — Electron 42, electron-builder 26, Vite 6, Vitest 4 and vue-i18n 11 — and Capacitor moved to 8.7.2 with its plugins on their 8.x releases, which also regenerates `front/android/capacitor.settings.gradle`. The packages that no published version clears are no longer installed from the npm registry: `xlsx` now comes from the official SheetJS distribution, and the vulnerable `extract-zip` left the tree with the Electron upgrade. The packages that are consumed as a callable function by an older major keep their resolution scope, through the two-level overrides of `front/pnpm-workspace.yaml`, instead of a global override that would break them: `rimraf` 2 calls its own `glob` as a function, so it keeps the `glob` 7 it was written for, and no known advisory reaches that release. The routes, the controllers, the public API and the rendered output do not change with them.
+- The statistics export keeps working exactly as before: `xlsx` is now the 0.20.3 distribution published by SheetJS itself, because the npm registry has no version of that package without a known advisory and the last published one there is 0.18.5. The export still builds the workbook with the same sheet names, the same cells and the same `reporte_<period>_<label>.xlsx` file name.
+- `front/src/composables/useLocale.ts`: the type of the reactive locale is now declared, so the compiler accepts the computed reference that the upgraded Vue returns; the value the interface exposes does not change.
+- `front/src/services/sync/SyncQueueService.ts`: the private method `removeFromQueue` was removed, because nothing called it and the upgraded linter reports it as dead code.
+- `@ionic/core`, `@ionic/vue` and `@ionic/vue-router` stay on the versions the app already ran (`8.8.14`, `8.7.7` and `8.7.7`), pinned exactly instead of following the `8.x` range: the `8.8.22` release of the Ionic packages leaves the text of the custom elements out of the live node lists of jsdom, so the rendered labels of the app come out empty in the unit tests even though the markup carries them. The Ionic packages carry no known advisory, so keeping the versions the app was verified with costs nothing and leaves the unit suite asserting the same output as before.
+
 ## [v0.83.0] - 2026-12-19
 
 ### Added

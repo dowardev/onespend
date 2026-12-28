@@ -3,6 +3,7 @@ allowBuilds:
   core-js: true
   cypress: true
   electron: true
+  electron-winstaller: true
   esbuild: true
   vue-demi: true
   '@biomejs/js-api': true
@@ -12,3 +13,28 @@ minimumReleaseAgeExclude:
   - '@dowardev/sso-client@0.2.1'
   - '@dowardev/sso-client@0.2.2'
   - '@dowardev/sso-client@0.2.3'
+# Scoped overrides for transitive advisories that the direct upgrades cannot
+# reach: each selector pins one dependency under one parent, so no package is
+# forced across the tree.
+overrides:
+  # electron-builder 26 still pins minimatch 10, semver 7.7 and tar 7.
+  'app-builder-lib>minimatch': 11.0.10
+  'app-builder-lib>semver': 7.8.6
+  'app-builder-lib>tar': 8.2.1
+  # @electron/universal (used to build the macOS universal binary) pins
+  # minimatch 9, and node-gyp still ships tar 7.
+  '@electron/universal>minimatch': 11.0.10
+  'node-gyp>tar': 8.2.1
+  # editorconfig 3 pins minimatch 10.
+  'editorconfig>minimatch': 11.0.10
+  # Parents that still resolve glob 10/11. rimraf 2 keeps its own glob 7,
+  # which no advisory affects and which rimraf 2 calls as a function.
+  'js-beautify>glob': 14.0.7
+  'workbox-build>glob': 14.0.7
+  # lingo.dev pins jsdom 25 (parse5 7), domutils 3 and htmlparser2 10.
+  '@lingo.dev/_sdk>jsdom': 31.3.0
+  'lingo.dev>domutils': 4.1.2
+  'lingo.dev>htmlparser2': 12.0.0
+  'lingo.dev>jsdom': 31.3.0
+  # oxfmt pins tinypool 2.1.0 exactly.
+  'oxfmt>tinypool': 2.1.2

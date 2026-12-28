@@ -89,7 +89,7 @@ describe('SupplierFormComponent · identity of the products', () => {
     (wrapper.vm as unknown as { submit: () => void }).submit();
     await flushPromises();
 
-    const payload = wrapper.emitted('saved')?.[0]?.[0] as
+    const payload = wrapper.emitted('saved')?.[0]?.[0] as unknown as
       | { products: Record<string, unknown>[] }
       | undefined;
 
@@ -125,7 +125,7 @@ describe('SupplierFormComponent · identity of the products', () => {
     (wrapper.vm as unknown as { submit: () => void }).submit();
     await flushPromises();
 
-    const payload = wrapper.emitted('saved')?.[0]?.[0] as
+    const payload = wrapper.emitted('saved')?.[0]?.[0] as unknown as
       | { products: Record<string, unknown>[] }
       | undefined;
 
