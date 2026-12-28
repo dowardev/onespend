@@ -1,0 +1,56 @@
+<?php
+
+// SPDX-FileCopyrightText: 2026 DowarDev
+//
+// SPDX-License-Identifier: AGPL-3.0-only
+
+namespace Tests\Feature;
+
+use Tests\TestCase;
+
+class DependencyAuditContractTest extends TestCase
+{
+    /**
+     * The version that clears the advisories of the package.
+     *
+     * PKSA-q5t3-8g8c-p7t9 (SMTP command injection through an unfolded CRLF) and
+     * PKSA-vkg8-98zx-4wms (quadratic CPU use in RFCValidation) reach every release
+     * of the package up to 4.0.5.
+     */
+    private const FIRST_CLEARED_VERSION = '4.0.6';
+
+    public function test_locked_email_validator_is_outside_the_advisory_range(): void
+    {
+        $locked = $this->lockedVersionOf('egulias/email-validator');
+
+        $this->assertNotNull(
+            $locked,
+            'egulias/email-validator is not in the lockfile anymore'
+        );
+        $this->assertTrue(
+            version_compare($locked, self::FIRST_CLEARED_VERSION, '>='),
+            sprintf(
+                'egulias/email-validator %s is inside the advisory range, it has to be %s or newer',
+                $locked,
+                self::FIRST_CLEARED_VERSION
+            )
+        );
+    }
+
+    private function lockedVersionOf(string $package): ?string
+    {
+        $lockfile = base_path('composer.lock');
+        $this->assertFileExists($lockfile);
+
+        $decoded = json_decode((string) file_get_contents($lockfile), true);
+        $this->assertIsArray($decoded);
+
+        foreach ($decoded['packages'] ?? [] as $locked) {
+            if (($locked['name'] ?? null) === $package) {
+                return $locked['version'] ?? null;
+            }
+        }
+
+        return null;
+    }
+}
