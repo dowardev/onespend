@@ -11,13 +11,16 @@ use Tests\TestCase;
 class DependencyAuditContractTest extends TestCase
 {
     /**
-     * The version that clears the advisories of the package.
+     * The first version that carries the upstream fixes of both advisories.
      *
      * PKSA-q5t3-8g8c-p7t9 (SMTP command injection through an unfolded CRLF) and
      * PKSA-vkg8-98zx-4wms (quadratic CPU use in RFCValidation) reach every release
-     * of the package up to 4.0.5.
+     * of the package up to 4.0.5. The advisory database describes them as affecting
+     * the releases up to 4.0.5, but the upstream fixes only land in 4.0.7: 4.0.6
+     * still accepts a quoted local part with an unfolded CRLF and still has no
+     * quadratic guard, so 4.0.6 would pass the audit and stay injectable.
      */
-    private const FIRST_CLEARED_VERSION = '4.0.6';
+    private const FIRST_CLEARED_VERSION = '4.0.7';
 
     public function test_locked_email_validator_is_outside_the_advisory_range(): void
     {
