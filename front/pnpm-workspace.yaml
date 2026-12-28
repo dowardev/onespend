@@ -16,6 +16,14 @@ minimumReleaseAgeExclude:
 # Scoped overrides for transitive advisories that the direct upgrades cannot
 # reach: each selector pins one dependency under one parent, so no package is
 # forced across the tree.
+#
+# The pins that cross a major were checked against how the parent calls the
+# child before they were applied: app-builder-lib and editorconfig call
+# minimatch as a function with a glob pattern, and the new major is called
+# the same way; app-builder-lib compares versions with semver, and the range
+# API is the same in 7.8.6; node-gyp extracts an archive with tar, and the
+# 8.x API keeps the same calls. Every pin was applied, the tree was
+# installed, and the result was audited again with `pnpm audit`.
 overrides:
   # electron-builder 26 still pins minimatch 10, semver 7.7 and tar 7.
   'app-builder-lib>minimatch': 11.0.10

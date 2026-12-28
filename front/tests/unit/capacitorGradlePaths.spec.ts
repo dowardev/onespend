@@ -10,12 +10,35 @@
 // to be regenerated with `pnpm exec cap sync android` — a stale file points at
 // paths that no longer exist and the Android build stops resolving the
 // plugins.
+//
+// The frontend root is the directory that carries the generated Capacitor
+// settings, and it is resolved from the working directory upwards. The suite
+// is run from the frontend directory by the CI and from the repository root
+// by a developer, and both have to read the same files: resolving the paths
+// against the working directory instead would make the contract fail on a
+// run from the repository root for a reason that has nothing to do with the
+// contract.
+//
+// The marker is the generated settings file and not the workspace manifest:
+// the repository root of a monorepo can carry a workspace manifest of its
+// own, and walking up to it would read the manifest of another project.
 
 import { describe, it, expect } from 'vitest'
 import { existsSync, readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 
-const front = resolve(process.cwd())
+function frontRoot(): string {
+  let dir = process.cwd()
+  for (;;) {
+    if (existsSync(join(dir, 'android/capacitor.settings.gradle'))) return dir
+    if (existsSync(join(dir, 'front/android/capacitor.settings.gradle'))) return join(dir, 'front')
+    const up = dirname(dir)
+    if (up === dir) throw new Error('the frontend root was not found: there is no capacitor settings file above the working directory')
+    dir = up
+  }
+}
+
+const front = frontRoot()
 const gradle = readFileSync(resolve(front, 'android/capacitor.settings.gradle'), 'utf8')
 const pkg = JSON.parse(readFileSync(resolve(front, 'package.json'), 'utf8')) as {
   dependencies: Record<string, string>

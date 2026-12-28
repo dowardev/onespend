@@ -10,6 +10,12 @@
 // protects nothing, and a pin that points at a version that is not in the
 // tree protects nothing either. Both are silent failures, so they are pinned
 // here.
+//
+// The checks below are only worth anything if they really read the two
+// files, so both readers refuse to return an empty result: an override file
+// that no longer parses, or a lockfile whose keys do not look like the ones
+// the lockfile has, would otherwise turn every check into a pass that
+// checks nothing.
 
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
@@ -31,6 +37,9 @@ function overrides(): Record<string, string> {
     const match = inside && line.match(/^\s+'([^']+)':\s*(\S+)\s*$/)
     if (match) result[match[1]] = match[2]
   }
+  if (Object.keys(result).length === 0) {
+    throw new Error('no scoped override was parsed out of pnpm-workspace.yaml')
+  }
   return result
 }
 
@@ -38,15 +47,31 @@ function lockPackages(): { names: Set<string>; releases: Set<string> } {
   const names = new Set<string>()
   const releases = new Set<string>()
   for (const line of lock.split('\n')) {
-    const match = line.match(/^ {2}'?(@?[a-z0-9._/-]+)@([^:']+)'?:?\s*$/)
+    // The lockfile keys every resolved package as `name@version`, with the
+    // indentation pnpm uses for the section it belongs to.
+    const match = line.match(/^\s+'?([^'\s:]+)'?:\s*$/)
     if (!match) continue
-    names.add(match[1])
-    releases.add(`${match[1]}@${match[2]}`)
+    const key = match[1]
+    const at = key.lastIndexOf('@')
+    if (at <= 0) continue
+    const name = key.slice(0, at)
+    const version = key.slice(at + 1)
+    if (!version) continue
+    names.add(name)
+    releases.add(`${name}@${version}`)
+  }
+  if (names.size === 0) {
+    throw new Error('no package was parsed out of pnpm-lock.yaml')
   }
   return { names, releases }
 }
 
 describe('pnpm overrides', () => {
+  it('reads the lockfile the checks below depend on', () => {
+    const packages = lockPackages()
+    expect(packages.names.size).toBeGreaterThan(100)
+  })
+
   it('every selector targets a parent that is in the lockfile', () => {
     const packages = lockPackages()
     const dead = Object.keys(overrides()).filter((selector) => !packages.names.has(selector.split('>')[0]))

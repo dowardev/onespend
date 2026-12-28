@@ -15,6 +15,11 @@
 // list per entry — so the expressions are pinned here against both shapes.
 // An expression that stops matching the real report leaves the run summary
 // empty while the run says the findings are in it.
+//
+// `jq` is a requirement of this contract test, not an optional convenience:
+// the expressions of the workflow cannot be checked without it, so a missing
+// binary is reported as the missing requirement it is instead of crashing
+// the suite with an unrelated error code.
 
 import { describe, it, expect } from 'vitest'
 import { execFileSync } from 'node:child_process'
@@ -34,14 +39,47 @@ function repoRoot(): string {
 
 const workflow = readFileSync(join(repoRoot(), '.github/workflows/dependency-audit.yml'), 'utf8')
 
-function jqExpression(marker: string): string {
-  const line = workflow.split('\n').find((l) => l.includes(marker))
-  const match = line?.match(/jq -r '([^']+)'/)
-  if (!match) throw new Error(`jq expression not found: ${marker}`)
+// The expressions are found by what they do, not by the exact text of the
+// line that carries them: the workflow may be reformatted or wrapped, and a
+// contract that breaks when a line is reworded says nothing about the
+// behaviour it is meant to protect.
+function jqExpressions(): string[] {
+  const expressions: string[] = []
+  const pattern = /jq -r '([^']*)'/g
+  let match: RegExpExecArray | null
+  while ((match = pattern.exec(workflow)) !== null) expressions.push(match[1])
+  return expressions
+}
+
+function jqAssignment(variable: string): string {
+  const match = workflow.match(new RegExp(`${variable}=\\$\\(jq -r '([^']*)'`))
+  if (!match) throw new Error(`the workflow does not compute "${variable}" with jq`)
   return match[1]
 }
 
+function jqExpressionReading(needle: string): string {
+  const expression = jqExpressions().find((candidate) => candidate.includes(needle))
+  if (!expression) throw new Error(`the workflow has no jq expression that reads "${needle}"`)
+  return expression
+}
+
+function jqIsAvailable(): boolean {
+  try {
+    execFileSync('jq', ['--version'], { stdio: 'ignore' })
+    return true
+  } catch {
+    return false
+  }
+}
+
+const jqAvailable = jqIsAvailable()
+
 function runJq(expression: string, file: string): { out: string; code: number } {
+  if (!jqAvailable) {
+    throw new Error(
+      'this contract test needs the jq binary (jq --version): the workflow reads its reports with jq, and the expressions of the workflow cannot be checked without it',
+    )
+  }
   try {
     const out = execFileSync('jq', ['-r', expression, file], { encoding: 'utf8' })
     return { out, code: 0 }
@@ -51,6 +89,31 @@ function runJq(expression: string, file: string): { out: string; code: number } 
   }
 }
 
+// The status of an audit is decided by the workflow in the shell, and the
+// decision is the contract: an unreadable report is an error, a report with
+// advisories is a finding, and only a readable report with no advisories
+// from a clean audit is clean. The expression is taken from the workflow and
+// executed, so what is pinned here is the decision the workflow takes.
+function statusExpression(): string {
+  const match = workflow.match(/status=\$\((if [^)]*fi)\)/)
+  if (!match) throw new Error('the workflow does not compute a status for an audit')
+  return match[1]
+}
+
+function shellQuote(value: string): string {
+  return `'${value.replace(/'/g, `'\\''`)}'`
+}
+
+function runStatus(count: string, code: number): string {
+  const script = [
+    `count=${shellQuote(count)}`,
+    `code=${code}`,
+    `status=$(${statusExpression()})`,
+    'echo "$status"',
+  ].join('\n')
+  return execFileSync('bash', ['-c', script], { encoding: 'utf8' }).trim()
+}
+
 function report(content: unknown): string {
   const dir = mkdtempSync(join(tmpdir(), 'audit-report-'))
   const file = join(dir, 'audit.json')
@@ -58,9 +121,9 @@ function report(content: unknown): string {
   return file
 }
 
-const countExpression = jqExpression('count=$(jq')
-const npmListingExpression = jqExpression('select(has("module_name")')
-const composerListingExpression = jqExpression('select(has("packageName")')
+const countExpression = jqAssignment('count')
+const npmListingExpression = jqExpressionReading('module_name')
+const composerListingExpression = jqExpressionReading('packageName')
 
 const npmReport = {
   advisories: {
@@ -116,8 +179,36 @@ describe('dependency audit workflow · json handling', () => {
     expect(result.out).toContain('guzzlehttp/guzzle')
   })
 
-  it('treats a report that could not be read as a failed audit, not as a clean tree', () => {
+  it('cannot read a report that is not a report', () => {
     expect(runJq(countExpression, report('')).out.trim()).toBe('')
+  })
+})
+
+describe('dependency audit workflow · the decision of the run', () => {
+  it('treats a report that could not be read as a failed audit, not as a clean tree', () => {
+    // The count of an unreadable report is empty, and an empty count is an
+    // error: the tree was never analysed, so the run has to say so.
+    expect(runJq(countExpression, report('')).out.trim()).toBe('')
+    expect(runStatus('', 0)).toBe('error')
+  })
+
+  it('fails the run when a report carries advisories', () => {
+    expect(runStatus('2', 1)).toBe('advisories')
+  })
+
+  it('passes the run only when a readable report carries no advisories', () => {
+    expect(runStatus('0', 0)).toBe('clean')
+  })
+
+  it('fails the run when the audit failed without reporting findings', () => {
+    expect(runStatus('0', 1)).toBe('error')
+  })
+
+  it('fails the run when a lockfile is not clean', () => {
+    // The gate of the workflow only lets a run through when both lockfiles
+    // are clean, so a broken audit cannot pass as a silent success.
+    const gates = [...workflow.matchAll(/"\$[a-z_]+_status" != clean/g)]
+    expect(gates).toHaveLength(2)
   })
 })
 

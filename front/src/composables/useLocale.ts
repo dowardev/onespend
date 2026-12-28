@@ -30,6 +30,14 @@ function isAppLocale(value: unknown): value is AppLocale {
   return value === 'es' || value === 'en';
 }
 
+// The fallback instance attached by the test setup reaches the compiler
+// from outside, so its locale is checked at runtime instead of being
+// asserted by a type: a double that does not expose a reactive locale has
+// to say so here, not fail later as an unreadable ref.
+function isLocaleRef(value: unknown): value is I18nLocaleRef {
+  return typeof value === 'object' && value !== null && 'value' in value;
+}
+
 /**
  * Returns the user's stored override, or `null` when none has been set
  * (i.e. the app should follow the system locale).
@@ -85,8 +93,11 @@ export function useLocale(): {
     t = i18n.t;
     i18nLocale = i18n.locale;
   } catch {
-    const fallback = (globalThis as { __i18n?: { global: { t: ReturnType<typeof useI18n>['t']; locale: I18nLocaleRef } } }).__i18n;
+    const fallback = (globalThis as {
+      __i18n?: { global: { t: ReturnType<typeof useI18n>['t']; locale: unknown } };
+    }).__i18n;
     if (!fallback) throw new Error('useLocale requires vue-i18n to be installed (or test-setup.ts to attach __i18n)');
+    if (!isLocaleRef(fallback.global.locale)) throw new Error('the attached i18n instance exposes no reactive locale');
     t = fallback.global.t;
     i18nLocale = fallback.global.locale;
   }
