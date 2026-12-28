@@ -1,0 +1,107 @@
+// SPDX-FileCopyrightText: 2026 DowarDev
+//
+// SPDX-License-Identifier: AGPL-3.0-only
+
+// Contract of the scoped overrides of pnpm.
+//
+// The drain pins the transitive advisories with two-level selectors
+// (`parent>child`), so no package is forced across the tree. A selector whose
+// parent does not exist in the lockfile is a no-op: it looks like a pin and
+// protects nothing, and a pin that points at a version that is not in the
+// tree protects nothing either. Both are silent failures, so they are pinned
+// here.
+//
+// The checks below are only worth anything if they really read the two
+// files, so both readers refuse to return an empty result: an override file
+// that no longer parses, or a lockfile whose keys do not look like the ones
+// the lockfile has, would otherwise turn every check into a pass that
+// checks nothing.
+
+import { describe, it, expect } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+
+const front = resolve(process.cwd())
+const workspace = readFileSync(resolve(front, 'pnpm-workspace.yaml'), 'utf8')
+const lock = readFileSync(resolve(front, 'pnpm-lock.yaml'), 'utf8')
+
+function overrides(): Record<string, string> {
+  const result: Record<string, string> = {}
+  let inside = false
+  for (const line of workspace.split('\n')) {
+    if (/^overrides:\s*$/.test(line)) {
+      inside = true
+      continue
+    }
+    if (inside && /^\S/.test(line)) break
+    const match = inside && line.match(/^\s+'([^']+)':\s*(\S+)\s*$/)
+    if (match) result[match[1]] = match[2]
+  }
+  if (Object.keys(result).length === 0) {
+    throw new Error('no scoped override was parsed out of pnpm-workspace.yaml')
+  }
+  return result
+}
+
+function lockPackages(): { names: Set<string>; releases: Set<string> } {
+  const names = new Set<string>()
+  const releases = new Set<string>()
+  for (const line of lock.split('\n')) {
+    // The lockfile keys every resolved package as `name@version`, with the
+    // indentation pnpm uses for the section it belongs to.
+    const match = line.match(/^\s+'?([^'\s:]+)'?:\s*$/)
+    if (!match) continue
+    const key = match[1]
+    const at = key.lastIndexOf('@')
+    if (at <= 0) continue
+    const name = key.slice(0, at)
+    const version = key.slice(at + 1)
+    if (!version) continue
+    names.add(name)
+    releases.add(`${name}@${version}`)
+  }
+  if (names.size === 0) {
+    throw new Error('no package was parsed out of pnpm-lock.yaml')
+  }
+  return { names, releases }
+}
+
+describe('pnpm overrides', () => {
+  it('reads the lockfile the checks below depend on', () => {
+    const packages = lockPackages()
+    expect(packages.names.size).toBeGreaterThan(100)
+  })
+
+  it('every selector targets a parent that is in the lockfile', () => {
+    const packages = lockPackages()
+    const dead = Object.keys(overrides()).filter((selector) => !packages.names.has(selector.split('>')[0]))
+    expect(dead).toEqual([])
+  })
+
+  it('every selector pins a version that is in the lockfile', () => {
+    const packages = lockPackages()
+    const missing = Object.entries(overrides())
+      .filter(([selector, version]) => {
+        const child = selector.split('>').pop() ?? selector
+        return !packages.releases.has(`${child}@${version}`)
+      })
+      .map(([selector, version]) => `${selector} -> ${version}`)
+    expect(missing).toEqual([])
+  })
+
+  it('pins the versions the drain intends', () => {
+    expect(overrides()['app-builder-lib>minimatch']).toBe('11.0.10')
+    expect(overrides()['app-builder-lib>semver']).toBe('7.8.6')
+    expect(overrides()['app-builder-lib>tar']).toBe('8.2.1')
+    expect(overrides()['@electron/universal>minimatch']).toBe('11.0.10')
+    expect(overrides()['node-gyp>tar']).toBe('8.2.1')
+    expect(overrides()['editorconfig>minimatch']).toBe('11.0.10')
+    expect(overrides()['js-beautify>glob']).toBe('14.0.7')
+    expect(overrides()['workbox-build>glob']).toBe('14.0.7')
+    expect(overrides()['@lingo.dev/_sdk>jsdom']).toBe('31.3.0')
+    expect(overrides()['lingo.dev>domutils']).toBe('4.1.2')
+    expect(overrides()['lingo.dev>htmlparser2']).toBe('12.0.0')
+    expect(overrides()['lingo.dev>jsdom']).toBe('31.3.0')
+    expect(overrides()['oxfmt>tinypool']).toBe('2.1.2')
+  })
+})

@@ -64,6 +64,36 @@ async function openProductEditor(wrapper: ReturnType<typeof mountForm>, name: st
   await flushPromises();
 }
 
+type SavedProduct = {
+  name: string;
+  sync_id?: string;
+  serverId?: number;
+  supplierId?: string;
+  status?: string;
+};
+
+type SavedPayload = { products: SavedProduct[] };
+
+// The emitted payload reaches the test as `unknown`, so it is checked by a
+// guard instead of being asserted by a double cast: a cast that crosses
+// `unknown` hides the very shape it claims to check, and the assertions
+// below would then hold for a payload of any shape.
+function isSavedProduct(value: unknown): value is SavedProduct {
+  if (typeof value !== 'object' || value === null) return false;
+  const product = value as Partial<SavedProduct>;
+  return typeof product.name === 'string';
+}
+
+function savedPayload(value: unknown): SavedPayload | undefined {
+  if (typeof value !== 'object' || value === null) return undefined;
+  const raw: unknown = (value as { products?: unknown }).products;
+  if (!Array.isArray(raw)) return undefined;
+  const products: unknown[] = raw;
+  const typed = products.filter(isSavedProduct);
+  if (typed.length !== products.length) return undefined;
+  return { products: typed };
+}
+
 async function saveProduct(wrapper: ReturnType<typeof mountForm>) {
   const save = wrapper.findAllComponents(IonButton).find((button) => button.props('color') === 'primary');
   expect(save).toBeTruthy();
@@ -89,9 +119,7 @@ describe('SupplierFormComponent · identity of the products', () => {
     (wrapper.vm as unknown as { submit: () => void }).submit();
     await flushPromises();
 
-    const payload = wrapper.emitted('saved')?.[0]?.[0] as
-      | { products: Record<string, unknown>[] }
-      | undefined;
+    const payload = savedPayload(wrapper.emitted('saved')?.[0]?.[0]);
 
     expect(payload).toBeTruthy();
     expect(payload!.products).toHaveLength(1);
@@ -125,9 +153,7 @@ describe('SupplierFormComponent · identity of the products', () => {
     (wrapper.vm as unknown as { submit: () => void }).submit();
     await flushPromises();
 
-    const payload = wrapper.emitted('saved')?.[0]?.[0] as
-      | { products: Record<string, unknown>[] }
-      | undefined;
+    const payload = savedPayload(wrapper.emitted('saved')?.[0]?.[0]);
 
     expect(payload).toBeTruthy();
     expect(payload!.products).toHaveLength(2);

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- The backend dependencies are drained of their known advisories: `back/composer.lock` now reports zero advisories, measured with `composer audit --locked`, against the 137 it reported before. The resolution is now pinned to the PHP version the project supports — `config.platform.php` is `8.3.0` — so the lockfile resolves to the same packages on the PHP 8.4 runtime of the CI and on the PHP 8.3 runtime the `php` constraint of `composer.json` declares, instead of resolving to a different major on each machine. The backend code, its routes and its API do not change with them.
+- `league/commonmark` moves to 2.12.0, the release that clears the advisory of the unlimited fetching in its embed extension. The advisory was published on 2026-12-28, after the drain of the lockfile was resolved, and it reaches every release below 2.12.0, so the version the drain had picked had to move once the report reached the database.
+
 ## [v0.83.0] - 2026-12-19
 
 ### Fixed
