@@ -40,6 +40,12 @@ describe('useLocale · the instance the test setup attaches', () => {
     expect(() => useLocale()).toThrowError('the attached i18n instance exposes no reactive locale');
   });
 
+  it('fails with an explicit error when the attached locale is a plain object instead of a ref', () => {
+    globalWithI18n.__i18n = { global: { t: (key: string) => key, locale: { value: 'es' } } };
+
+    expect(() => useLocale()).toThrowError('the attached i18n instance exposes no reactive locale');
+  });
+
   it('reads the locale from the reactive ref of the attached instance', () => {
     const locale = ref('es');
     globalWithI18n.__i18n = { global: { t: (key: string) => key, locale } };

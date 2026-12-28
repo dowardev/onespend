@@ -114,6 +114,32 @@ function runStatus(count: string, code: number): string {
   return execFileSync('bash', ['-c', script], { encoding: 'utf8' }).trim()
 }
 
+// The final gate of the workflow lets a run through only when both
+// lockfiles are clean. It is taken from the workflow and executed, so what
+// is pinned here is the decision the workflow takes: counting how many
+// comparisons the file carries would also pass on a gate that never fails
+// the run, on a gate joined with AND, or on comparisons that only live in a
+// comment.
+function gateBlock(): string {
+  const match = workflow.match(/if \[ "\$frontend_status" != clean \][\s\S]*?\n\s*fi/)
+  if (!match) throw new Error('the workflow has no final gate over the two lockfile statuses')
+  return match[0]
+}
+
+function runGate(frontendStatus: string, backendStatus: string): number {
+  const script = [
+    `frontend_status=${shellQuote(frontendStatus)}`,
+    `backend_composer_status=${shellQuote(backendStatus)}`,
+    gateBlock(),
+  ].join('\n')
+  try {
+    execFileSync('bash', ['-c', script], { stdio: 'ignore' })
+    return 0
+  } catch (error) {
+    return (error as { status?: number }).status ?? 1
+  }
+}
+
 function report(content: unknown): string {
   const dir = mkdtempSync(join(tmpdir(), 'audit-report-'))
   const file = join(dir, 'audit.json')
@@ -207,8 +233,10 @@ describe('dependency audit workflow · the decision of the run', () => {
   it('fails the run when a lockfile is not clean', () => {
     // The gate of the workflow only lets a run through when both lockfiles
     // are clean, so a broken audit cannot pass as a silent success.
-    const gates = [...workflow.matchAll(/"\$[a-z_]+_status" != clean/g)]
-    expect(gates).toHaveLength(2)
+    expect(runGate('clean', 'clean')).toBe(0)
+    expect(runGate('error', 'clean')).not.toBe(0)
+    expect(runGate('clean', 'advisories')).not.toBe(0)
+    expect(runGate('error', 'error')).not.toBe(0)
   })
 })
 

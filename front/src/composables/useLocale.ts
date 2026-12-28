@@ -9,7 +9,7 @@
 // active locale is read through `useI18n` so vue-i18n's reactivity
 // covers both the template and the persistence side.
 
-import { computed, type ComputedRef, type WritableComputedRef } from 'vue';
+import { computed, isRef, type ComputedRef, type WritableComputedRef } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { configDb } from '@/db/controllers/configDb';
 import {
@@ -33,9 +33,11 @@ function isAppLocale(value: unknown): value is AppLocale {
 // The fallback instance attached by the test setup reaches the compiler
 // from outside, so its locale is checked at runtime instead of being
 // asserted by a type: a double that does not expose a reactive locale has
-// to say so here, not fail later as an unreadable ref.
+// to say so here, not fail later as an unreadable ref. The check is the one
+// of Vue itself, because a plain object that happens to carry a `value`
+// property is not a locale that can be read reactively.
 function isLocaleRef(value: unknown): value is I18nLocaleRef {
-  return typeof value === 'object' && value !== null && 'value' in value;
+  return isRef(value);
 }
 
 /**
