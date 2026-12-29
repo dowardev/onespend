@@ -180,7 +180,6 @@ SPDX-License-Identifier: AGPL-3.0-only
 // imports
 import {
   IonPage,
-  IonButton,
   IonIcon,
   IonContent,
   IonGrid,
@@ -254,7 +253,6 @@ const {
   showAttachmentsModal,
   pendingAttachments,
   existingAttachments,
-  deletedAttachments,
   openAttachments: handleOpenAttachments,
   handleAttachmentsSave,
   saveAttachments,

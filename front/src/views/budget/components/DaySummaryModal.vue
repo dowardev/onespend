@@ -204,7 +204,8 @@ SPDX-License-Identifier: AGPL-3.0-only
 </template>
 
 <script setup lang="ts">
-import { computed, ref,  } from 'vue';
+import { computed } from 'vue';
+defineEmits(['close']);
 import { useLocale } from '@/composables/useLocale';
 import { format } from 'date-fns';
 import { getDateFnsLocale, getIntlLocale } from '@/i18n';
@@ -275,32 +276,7 @@ const summary = computed(() => {
   } as any;
 });
 
-const showRaw = ref(false);
-function toggleRaw() {
-  showRaw.value = !showRaw.value;
-  if (showRaw.value) {
-    // help debugging: print entries to console
-    try {
-      console.log('[DaySummaryModal] entries:', budgetEntriesController.getEntries());
-    } catch (e) {}
-  }
-}
 
-const rawJson = computed(() => {
-  try {
-    return JSON.stringify(
-      {
-        selectedDate: budgetDayStore.selectedDate,
-        entries: budgetEntriesController.getEntries(),
-        providers: budgetProvidersController.getProviders(),
-      },
-      null,
-      2,
-    );
-  } catch (e) {
-    return '{}';
-  }
-});
 
 const paymentTypeBreakdown = computed(() => {
   const out: Record<string, number> = {};

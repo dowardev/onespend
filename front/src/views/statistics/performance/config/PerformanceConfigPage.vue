@@ -59,8 +59,6 @@ import {
   IonToolbar,
   IonButtons,
   IonButton,
-  IonSelect,
-  IonSelectOption,
   IonLabel,
   IonItem,
   IonCard,

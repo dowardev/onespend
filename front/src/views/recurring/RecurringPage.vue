@@ -314,10 +314,6 @@ onIonViewWillEnter(() => {
 // End Life cycle
 
 // Functions
-function typeLabel(params: { record: RecurringRecord }) {
-  const { record } = params;
-  return record.type === 'cargo' ? t('recurring.recurringpage.type.charge') : t('recurring.recurringpage.type.provider');
-}
 
 function frequencyDescription(params: { record: RecurringRecord }) {
   const { record } = params;
@@ -361,15 +357,6 @@ function frequencyDescription(params: { record: RecurringRecord }) {
   }
 }
 
-function nextDate(params: { record: RecurringRecord }) {
-  const { record } = params;
-  if (!record.startDate) return '';
-  try {
-    return format(new Date(record.startDate), 'dd/MM/yyyy');
-  } catch {
-    return record.startDate;
-  }
-}
 
 function createRecord() {
   router.push({ name: 'RecurringEdit' });

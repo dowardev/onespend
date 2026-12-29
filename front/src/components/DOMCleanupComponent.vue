@@ -11,7 +11,7 @@ SPDX-License-Identifier: AGPL-3.0-only
 
 <script setup lang="ts">
 import { onMounted, onUnmounted } from 'vue';
-import { domCleanup, removeTemporaryElements } from '@/utils/domCleanup';
+import { removeTemporaryElements } from '@/utils/domCleanup';
 
 // Cleanup interval to periodically check for orphaned elements
 let cleanupInterval: ReturnType<typeof setInterval>;
@@ -24,13 +24,6 @@ onMounted(() => {
   cleanupInterval = setInterval(() => {
     removeTemporaryElements();
 
-    // Log cleanup state for debugging
-    if (import.meta.env.DEV) {
-      const taskCount = domCleanup.getTaskCount();
-      // if (taskCount > 0) {
-      //   console.log(`[DOMCleanup] Active cleanup tasks: ${taskCount}`);
-      // }
-    }
   }, 5000);
 });
 

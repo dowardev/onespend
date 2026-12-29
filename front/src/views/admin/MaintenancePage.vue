@@ -42,12 +42,10 @@ import {
   IonButtons,
   IonMenuButton,
   IonList,
-  IonItem,
   IonLabel,
 } from '@ionic/vue';
 import { useLocale } from '@/composables/useLocale';
 import { computed } from 'vue';
-import { useRouter } from 'vue-router';
 import systemController from '@/controllers/systemConfigController';
 // End Imports
 
@@ -58,7 +56,6 @@ import systemController from '@/controllers/systemConfigController';
 // End Components
 
 // Vars
-const router = useRouter();
 const { t } = useLocale();
 const designMode = computed(() => systemController.getDesignMode());
 

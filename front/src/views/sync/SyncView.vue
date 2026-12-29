@@ -567,7 +567,6 @@ import {
   IonText,
   IonNote,
   IonModal,
-  IonChip,
   IonProgressBar,
   IonSpinner,
   IonAccordion,
@@ -606,7 +605,6 @@ import { SyncController } from '@/controllers/syncController';
 import systemController from '@/controllers/systemConfigController';
 import authController from '@/controllers/authController';
 import type { RepairProgress } from '@/controllers/syncController';
-import { conflictResolutionService } from '@/services/sync/ConflictResolutionService';
 import { resolveConflictFields } from '@/controllers/lookupResolver';
 import type { DisplayField } from '@/controllers/lookupResolver';
 import { isSyncEnabled, getSyncServerUrl } from '@/services/sync/syncConfig';
@@ -862,7 +860,7 @@ async function handleRefreshStatus() {
       color: 'success',
     });
     await toast.present();
-  } catch (error) {
+  } catch {
     const toast = await toastController.create({
       message: t('sync.syncview.message3'),
       duration: 3000,

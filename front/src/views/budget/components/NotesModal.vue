@@ -62,7 +62,7 @@ const { t } = useLocale();
 // End Components
 
 // Vars
-const props = defineProps<{
+defineProps<{
   isOpen: boolean;
   providerName: string;
   notes: string;

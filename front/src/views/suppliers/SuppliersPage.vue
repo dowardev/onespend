@@ -143,12 +143,7 @@ import { addOutline, searchOutline, trashOutline } from 'ionicons/icons';
 
 // Components
 import AddSupliersComponent from '../suppliers/modals/AddSupliersComponent.vue';
-import type { Product } from '@/controllers/supplierProductsController';
 
-interface SupplierGroup {
-  letter: string;
-  items: Supplier[];
-}
 // End Components
 
 // Controllers
@@ -291,18 +286,6 @@ const designMode = computed(() => systemController.getDesignMode());
 
 const suppliers = computed(() => suppliersController.getSuppliers());
 
-const filteredSuppliers = computed(() => {
-  const term = (searchTerm.value || '').toString().toLowerCase().trim();
-  const list = unref(suppliers) || [];
-  if (!term) return list;
-  return list.filter((s: Supplier) => {
-    const name = (s.name || '').toString().toLowerCase();
-    const products = (s.products || [])
-      .map((p: Product) => (p.name || '').toString().toLowerCase())
-      .join(' ');
-    return name.includes(term) || products.includes(term);
-  });
-});
 
 // End Computed
 

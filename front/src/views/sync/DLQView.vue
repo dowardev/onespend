@@ -279,7 +279,7 @@ async function handleClearAll() {
               color: 'success',
             });
             await toast.present();
-          } catch (error) {
+          } catch {
             const toast = await toastController.create({
               message: t('sync.dlqview.message4'),
               duration: 2000,
