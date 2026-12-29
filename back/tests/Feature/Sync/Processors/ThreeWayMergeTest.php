@@ -13,6 +13,7 @@ use App\Models\User;
 use App\Services\Sync\Processors\AccountProcessor;
 use App\Services\Sync\Processors\SupplierProcessor;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use PHPUnit\Framework\Attributes\Test;
 use Tests\TestCase;
 
 class ThreeWayMergeTest extends TestCase
@@ -33,7 +34,7 @@ class ThreeWayMergeTest extends TestCase
         $this->supplierProcessor = app(SupplierProcessor::class);
     }
 
-    /** @test */
+    #[Test]
     public function compute_field_hash_produces_same_hash_for_identical_data(): void
     {
         $data1 = ['name' => 'Test Account', 'type' => 'checking', 'currency' => 'USD', 'status' => 'active'];
@@ -45,7 +46,7 @@ class ThreeWayMergeTest extends TestCase
         $this->assertSame($hash1, $hash2);
     }
 
-    /** @test */
+    #[Test]
     public function compute_field_hash_differs_for_different_data(): void
     {
         $hash1 = $this->accountProcessor->computeFieldHash(['name' => 'Account A']);
@@ -54,7 +55,7 @@ class ThreeWayMergeTest extends TestCase
         $this->assertNotSame($hash1, $hash2);
     }
 
-    /** @test */
+    #[Test]
     public function compute_field_hash_normalizes_numeric_values(): void
     {
         $hash1 = $this->accountProcessor->computeFieldHash(['initial_balance' => '100.50']);
@@ -65,7 +66,7 @@ class ThreeWayMergeTest extends TestCase
         $this->assertSame($hash2, $hash3);
     }
 
-    /** @test */
+    #[Test]
     public function compute_field_hash_ignores_non_fillable_fields(): void
     {
         $hash1 = $this->accountProcessor->computeFieldHash(['name' => 'Test', 'id' => 1, 'sync_id' => 'abc', 'user_id' => 5, 'version' => 2]);
@@ -74,7 +75,7 @@ class ThreeWayMergeTest extends TestCase
         $this->assertSame($hash1, $hash2);
     }
 
-    /** @test */
+    #[Test]
     public function detect_conflicts_returns_empty_when_client_hash_matches_server(): void
     {
         $account = Account::create([
@@ -112,7 +113,7 @@ class ThreeWayMergeTest extends TestCase
         $this->assertEmpty($result['conflicts']);
     }
 
-    /** @test */
+    #[Test]
     public function detect_conflicts_auto_merges_non_overlapping_fields(): void
     {
         $account = Account::create([
@@ -157,7 +158,7 @@ class ThreeWayMergeTest extends TestCase
         $this->assertEquals('Original Name', $updated->name);
     }
 
-    /** @test */
+    #[Test]
     public function detect_conflicts_creates_semantic_conflict_when_both_changed_same_field(): void
     {
         // Server has a DIFFERENT value than base (server changed the name)
@@ -198,7 +199,7 @@ class ThreeWayMergeTest extends TestCase
         $this->assertEquals('Client Name', $conflict['client_data']['name']);
     }
 
-    /** @test */
+    #[Test]
     public function detect_conflicts_preserves_server_change_when_client_is_stale(): void
     {
         // Server has updated the name (different from base)
@@ -239,7 +240,7 @@ class ThreeWayMergeTest extends TestCase
         $this->assertContains('name', $result['conflicts'][0]['changed_fields']);
     }
 
-    /** @test */
+    #[Test]
     public function detect_conflicts_with_supplier_auto_merges_products(): void
     {
         $supplier = Supplier::create([
@@ -273,7 +274,7 @@ class ThreeWayMergeTest extends TestCase
         $this->assertCount(0, $result['conflicts']);
     }
 
-    /** @test */
+    #[Test]
     public function detect_conflicts_handles_deleted_base_data_gracefully(): void
     {
         $account = Account::create([
