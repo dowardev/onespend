@@ -139,7 +139,7 @@ import {
   IonNote,
 } from '@ionic/vue';
 import { usePerformanceMonitoring } from '@/utils/performanceMonitor';
-import { registerCleanup, removeTemporaryElements, useDOMCleanup } from '@/utils/domCleanup';
+import { removeTemporaryElements, useDOMCleanup } from '@/utils/domCleanup';
 import systemController from '@/controllers/systemConfigController';
 
 
@@ -147,8 +147,6 @@ const { t } = useLocale();
 const designMode = computed(() => systemController.getDesignMode());
 
 const {
-  startTimer,
-  endTimer,
   testJSONCloning: testJSONCloningUtil,
   testImageCompression,
   testMemoryWithDOM,

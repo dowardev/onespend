@@ -84,7 +84,7 @@ import {
 } from '@ionic/vue';
 import { useLocale } from '@/composables/useLocale';
 
-import { computed, ref, onMounted } from 'vue';
+import { computed } from 'vue';
 import { format } from 'date-fns';
 import { getDateFnsLocale } from '@/i18n';
 

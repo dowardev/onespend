@@ -378,10 +378,6 @@ const renderedEntries = computed(() => {
 // End Computed
 
 // Functions
-function getDefaultAccountId() {
-  const accounts = accountsList.value;
-  return accounts.length > 0 ? accounts[0].id : null;
-}
 
 async function goBack() {
   const current = budgetDayStore.selectedDate;
@@ -436,13 +432,7 @@ function getItemColor(item: UnifiedItem): string {
   return item.entryType === 'egreso' ? 'var(--ion-color-danger)' : 'var(--ion-color-success)';
 }
 
-function navigateToEditEntry(item: Income) {
-  router.push(`/budget/entry/edit?entryId=${item.id}`);
-}
 
-function formatProviderAmount(provider: Provider) {
-  return formatCurrency({ value: calcProviderProductsTotal({ provider }) });
-}
 
 function blockKey(block: { type: string; item: UnifiedItem }, idx: number) {
   if (!block) return `b-${idx}`;
@@ -455,24 +445,6 @@ function getAccountName(accountId: string | number | null | undefined) {
   return account?.name || '';
 }
 
-function getEntryAccountInfo(item: Income) {
-  if (item.groups && Array.isArray(item.groups) && item.groups.length > 0) {
-    const accountIds = item.groups
-      .map((g: EntryGroup) => g.accountId)
-      .filter((id: unknown) => id != null);
-    const uniqueAccountIds = [...new Set(accountIds.map(String))];
-
-    if (uniqueAccountIds.length > 1) {
-      return { name: 'Varios', accountId: null };
-    }
-    const accountId = (uniqueAccountIds[0] as string | number | undefined) ?? null;
-    return { name: getAccountName(accountId), accountId };
-  }
-  return {
-    name: getAccountName(item.accountId),
-    accountId: item.accountId ?? null,
-  };
-}
 
 function getUnifiedEntryInfo(item: UnifiedItem) {
   if (item.type !== 'entry') {

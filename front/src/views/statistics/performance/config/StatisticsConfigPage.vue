@@ -79,7 +79,6 @@ import { useLocale } from '@/composables/useLocale';
 import { computed, reactive, onMounted, defineEmits } from 'vue';
 
 // constrollers
-import systemController from '@/controllers/systemConfigController';
 import { addOutline, trashOutline, closeOutline } from 'ionicons/icons';
 import { statisticsConfigDb } from '@/db/controllers/statisticsConfigDb';
 
@@ -136,19 +135,6 @@ async function loadItems() {
   }
 }
 
-function hasUnfilled(category: { key: string; title: string; items: StatItem[] }) {
-  // returns true if any existing item has empty name or amount is not a valid number > 0
-  if (!category || !Array.isArray(category.items)) return false;
-  return category.items.some((it: StatItem) => {
-    const nameEmpty = !it.name || String(it.name).trim().length === 0;
-    const amountInvalid =
-      it.amount === null ||
-      it.amount === undefined ||
-      Number.isNaN(Number(it.amount)) ||
-      Number(it.amount) <= 0; // require amount > 0
-    return nameEmpty || amountInvalid;
-  });
-}
 
 async function addItem() {
   if (hasUnfilledService.value) return;

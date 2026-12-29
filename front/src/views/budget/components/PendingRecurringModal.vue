@@ -92,7 +92,7 @@ import { useLocale } from '@/composables/useLocale';
 // (none)
 
 // 6. Vars and const
-const props = defineProps<{
+defineProps<{
   isOpen: boolean;
   records: RecurringRecord[];
 }>();

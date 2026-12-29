@@ -427,11 +427,11 @@ const dayBlocks = computed<DayBlock[]>(() => {
     const effect = tx.type === 'ingreso' ? tx.amount : -tx.amount;
     runningBalance += effect;
 
-    let label = tx.date;
+    let _label = tx.date;
     try {
       const d = new Date(tx.date + 'T00:00:00');
       if (!isNaN(d.getTime())) {
-        label = formatLocalDate({ d });
+        _label = formatLocalDate({ d });
       }
     } catch (e) {
       console.warn('failed to parse date', tx.date, e);

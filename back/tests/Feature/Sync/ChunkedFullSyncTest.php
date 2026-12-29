@@ -17,6 +17,7 @@ use App\Models\SupplierProduct;
 use App\Models\SyncMetadata;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use PHPUnit\Framework\Attributes\Test;
 use Tests\TestCase;
 
 class ChunkedFullSyncTest extends TestCase
@@ -31,7 +32,7 @@ class ChunkedFullSyncTest extends TestCase
         $this->user = User::factory()->create();
     }
 
-    /** @test */
+    #[Test]
     public function full_sync_chunks_large_dataset_without_oom(): void
     {
         // Create 10k records across multiple entity types
@@ -68,7 +69,7 @@ class ChunkedFullSyncTest extends TestCase
         $this->assertGreaterThanOrEqual(10000, $totalRecords);
     }
 
-    /** @test */
+    #[Test]
     public function full_sync_streaming_response_is_valid_json(): void
     {
         $this->createLargeDataset(5000);
@@ -89,7 +90,7 @@ class ChunkedFullSyncTest extends TestCase
         $this->assertArrayHasKey('serverTime', $data);
     }
 
-    /** @test */
+    #[Test]
     public function full_sync_etag_304_when_no_changes(): void
     {
         $this->createLargeDataset(1000);
@@ -107,7 +108,7 @@ class ChunkedFullSyncTest extends TestCase
         $this->assertEquals($etag, $response2->headers->get('ETag'));
     }
 
-    /** @test */
+    #[Test]
     public function full_sync_with_since_parameter_returns_only_new_changes(): void
     {
         // Create initial dataset
@@ -141,7 +142,7 @@ class ChunkedFullSyncTest extends TestCase
         $this->assertLessThanOrEqual(2200, $totalNewRecords);
     }
 
-    /** @test */
+    #[Test]
     public function full_sync_with_types_parameter_filters_entities(): void
     {
         $this->createLargeDataset(100);
@@ -164,7 +165,7 @@ class ChunkedFullSyncTest extends TestCase
         $this->assertArrayNotHasKey('budget_provider', $data['data']);
     }
 
-    /** @test */
+    #[Test]
     public function full_sync_includes_deleted_records_when_since_provided(): void
     {
         $this->createLargeDataset(1000);
@@ -196,7 +197,7 @@ class ChunkedFullSyncTest extends TestCase
         $this->assertTrue($foundDeleted, 'Deleted record should be included with _deleted flag');
     }
 
-    /** @test */
+    #[Test]
     public function full_sync_memory_does_not_grow_linearly_with_records(): void
     {
         // Test with increasing dataset sizes

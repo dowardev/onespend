@@ -91,7 +91,6 @@ import {
   IonItemDivider,
   IonLabel,
   IonSearchbar,
-  IonCard,
 } from '@ionic/vue';
 import { useLocale } from '@/composables/useLocale';
 import { closeOutline, addOutline, checkmarkCircleOutline } from 'ionicons/icons';

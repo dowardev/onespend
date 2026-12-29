@@ -127,8 +127,6 @@ import {
   toastController,
 } from '@ionic/vue';
 import {
-  chevronBackOutline,
-  chevronForwardOutline,
   diceOutline,
   ellipsisVerticalOutline,
   trashOutline,
@@ -137,8 +135,7 @@ import {
 import { computed, ref } from 'vue';
 import { useLocale } from '@/composables/useLocale';
 import { format, addDays } from 'date-fns';
-import { getDateFnsLocale } from '@/i18n';
-import { parseLocalDate, formatLocalDate } from '@/utils/date';
+import { parseLocalDate } from '@/utils/date';
 import { faker } from '@faker-js/faker';
 // end imports
 
@@ -195,15 +192,6 @@ const repairRan = ref(false);
 
 // computed
 const budgetDayStore = useBudgetDay();
-const formattedSelectedDate = computed(() => {
-  try {
-    const d = parseLocalDate({ d: budgetDayStore.selectedDate });
-    if (isNaN(d.getTime())) return budgetDayStore.selectedDate;
-    return format(d, t('common.dateLongFormat'), { locale: getDateFnsLocale() });
-  } catch {
-    return budgetDayStore.selectedDate;
-  }
-});
 // end computed
 
 // onIonViewWillEnter
@@ -274,29 +262,7 @@ async function onDateSelected(e: CustomEvent) {
   }
 }
 
-async function goBack() {
-  const current = budgetDayStore.selectedDate;
-  const d = parseLocalDate({ d: current });
-  d.setDate(d.getDate() - 1);
-  const dateStr = formatLocalDate({ d });
-  budgetDayStore.setSelectedDate(dateStr);
-  await budgetDayStore.loadBudgetForDate({ date: dateStr });
-  setTimeout(async () => {
-    await processRecurringForDate(budgetDayStore.selectedDate);
-  }, 50);
-}
 
-async function goForward() {
-  const current = budgetDayStore.selectedDate;
-  const d = parseLocalDate({ d: current });
-  d.setDate(d.getDate() + 1);
-  const dateStr = formatLocalDate({ d });
-  budgetDayStore.setSelectedDate(dateStr);
-  await budgetDayStore.loadBudgetForDate({ date: dateStr });
-  setTimeout(async () => {
-    await processRecurringForDate(budgetDayStore.selectedDate);
-  }, 50);
-}
 
 async function goToToday() {
   const d = new Date();
