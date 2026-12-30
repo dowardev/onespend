@@ -20,6 +20,8 @@ SPDX-License-Identifier: AGPL-3.0-only
 - The dependencies of the project are drained of their known advisories: `front/pnpm-lock.yaml` went from 316 advisories to zero and `back/composer.lock` went from 137 advisories to zero. The details of each side are in the changelog of the frontend and of the backend.
 - The backend keeps its lockfile free of advisories: `egulias/email-validator` moves to 4.0.7, the release that clears the two advisories published on 2026-12-28, and a test reads the lockfile and pins the locked version outside the advisory range.
 
+- **`.github/scripts/release-tag.sh` and `.github/scripts/play-publish-preflight.sh`**: the grammar of the release tags goes back to the shape of the state before `93540ea`, `release_tag_pattern` and `stable_release_tag_pattern`, without the capture groups, and the preflight reads the stable pattern from that file exactly as it did before. The parser of the Android bundle manifest returns to the layout that `aapt2` really writes — the attributes in the field 4, the name in the field 2 and the value in the field 3 — and the alternative layouts are not read anymore. The credential check of the Play job uses the default package of the preflight, `com.dowardev.onespend`, instead of the `PLAY_PACKAGE_NAME` variable. What does not change: the preflight still counts only the stable tags towards the published `versionCode` floor, it still fails closed when a field of the bundle cannot be read, the floor of the published and of the reserved version is still the one that blocks the upload, and the `make_manifest` helper still reads the attributes, the name and the package of the manifest.
+
 ## [v0.83.0] - 2026-12-19
 
 ### Added
