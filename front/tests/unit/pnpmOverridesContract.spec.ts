@@ -11,6 +11,12 @@
 // tree protects nothing either. Both are silent failures, so they are pinned
 // here.
 //
+// A parent may carry its own version (`parent@version>child`) when two
+// versions of the same parent need different children: glob 14 needs the
+// patched minimatch and glob 7, of rimraf 2, keeps the minimatch 3 it calls
+// as a function. The version of the parent is checked as well, so a selector
+// that names a parent version which is not in the tree also fails here.
+//
 // The checks below are only worth anything if they really read the two
 // files, so both readers refuse to return an empty result: an override file
 // that no longer parses, or a lockfile whose keys do not look like the ones
@@ -41,6 +47,13 @@ function overrides(): Record<string, string> {
     throw new Error('no scoped override was parsed out of pnpm-workspace.yaml')
   }
   return result
+}
+
+function parentOf(selector: string): { name: string; version?: string } {
+  const raw = selector.split('>')[0] ?? selector
+  const at = raw.lastIndexOf('@')
+  if (at > 0) return { name: raw.slice(0, at), version: raw.slice(at + 1) }
+  return { name: raw }
 }
 
 function lockPackages(): { names: Set<string>; releases: Set<string> } {
@@ -74,8 +87,21 @@ describe('pnpm overrides', () => {
 
   it('every selector targets a parent that is in the lockfile', () => {
     const packages = lockPackages()
-    const dead = Object.keys(overrides()).filter((selector) => !packages.names.has(selector.split('>')[0]))
+    const dead = Object.keys(overrides()).filter((selector) => !packages.names.has(parentOf(selector).name))
     expect(dead).toEqual([])
+  })
+
+  it('every selector that names a parent version points at that version', () => {
+    const packages = lockPackages()
+    const missing = Object.keys(overrides())
+      .map(parentOf)
+      .filter((parent) => Boolean(parent.version))
+      .filter((parent) => {
+        const exact = `${parent.name}@${parent.version}`
+        return ![...packages.releases].some((release) => release === exact || release.startsWith(`${exact}(`))
+      })
+      .map((parent) => `${parent.name}@${parent.version}`)
+    expect(missing).toEqual([])
   })
 
   it('every selector pins a version that is in the lockfile', () => {
@@ -90,12 +116,15 @@ describe('pnpm overrides', () => {
   })
 
   it('pins the versions the drain intends', () => {
-    expect(overrides()['app-builder-lib>minimatch']).toBe('11.0.10')
+    expect(overrides()['app-builder-lib>minimatch']).toBe('11.0.25')
     expect(overrides()['app-builder-lib>semver']).toBe('7.8.6')
-    expect(overrides()['app-builder-lib>tar']).toBe('8.2.1')
-    expect(overrides()['@electron/universal>minimatch']).toBe('11.0.10')
-    expect(overrides()['node-gyp>tar']).toBe('8.2.1')
-    expect(overrides()['editorconfig>minimatch']).toBe('11.0.10')
+    expect(overrides()['app-builder-lib>tar']).toBe('8.2.2')
+    expect(overrides()['@electron/universal>minimatch']).toBe('11.0.25')
+    expect(overrides()['node-gyp>tar']).toBe('8.2.2')
+    expect(overrides()['editorconfig>minimatch']).toBe('11.0.25')
+    expect(overrides()['@capacitor/cli>tar']).toBe('8.2.2')
+    expect(overrides()['glob@14.0.7>minimatch']).toBe('11.0.25')
+    expect(overrides()['lingo.dev>minimatch']).toBe('11.0.25')
     expect(overrides()['js-beautify>glob']).toBe('14.0.7')
     expect(overrides()['workbox-build>glob']).toBe('14.0.7')
     expect(overrides()['@lingo.dev/_sdk>jsdom']).toBe('31.3.0')
