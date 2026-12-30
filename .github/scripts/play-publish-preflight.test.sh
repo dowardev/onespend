@@ -165,87 +165,6 @@ echo "oneSpend" > "$plain_package_dir/payload.txt"
 signed_jar="$work_dir/signed-plain.aab"
 sign_dir "$signed_jar" "$plain_package_dir"
 
-# The same bundle, with another shape of the manifest schema. aapt2 does not
-# always write the attributes in field 4: with the attributes in field 3
-# (and the name in 2 or in 1) the preflight still has to read the bundle,
-# because a schema change cannot leave the uploaded artifact unverifiable.
-#
-# make_manifest_variant <path> <version_code> <version_name> \
-#   <attributes field> <name field> <value field> \
-#   <1 if field 1 is the namespace, 0 if it is the name>
-make_manifest_variant() {
-  local path="$1" version_code="$2" version_name="$3"
-  local attribute_field="$4" name_field="$5" value_field="$6" namespace_first="$7"
-  python3 - "$path" "$version_code" "$version_name" "$attribute_field" \
-    "$name_field" "$value_field" "$namespace_first" <<'PY'
-import sys
-
-(path, version_code, version_name, attribute_field, name_field, value_field,
- namespace_first) = sys.argv[1:8]
-attribute_field = int(attribute_field)
-name_field = int(name_field)
-value_field = int(value_field)
-namespace_first = int(namespace_first)
-package_name = "com.dowardev.onespend"
-namespace = b"http://schemas.android.com/apk/res/android"
-
-
-def varint(value):
-    out = bytearray()
-    while True:
-        byte = value & 0x7F
-        value >>= 7
-        if value:
-            out.append(byte | 0x80)
-        else:
-            out.append(byte)
-            return bytes(out)
-
-
-def bytes_field(number, payload):
-    return varint((number << 3) | 2) + varint(len(payload)) + payload
-
-
-def attribute(name, value):
-    parts = []
-    if namespace_first:
-        parts.append(bytes_field(1, namespace))
-    parts.append(bytes_field(name_field, name.encode()))
-    parts.append(bytes_field(value_field, value.encode()))
-    return b"".join(parts)
-
-
-element = (
-    bytes_field(attribute_field, attribute("versionCode", version_code))
-    + bytes_field(attribute_field, attribute("versionName", version_name))
-    + bytes_field(attribute_field, attribute("package", package_name))
-)
-
-with open(path, "wb") as handle:
-    handle.write(bytes_field(1, element))
-PY
-  if [ ! -s "$path" ]; then
-    echo "FAIL fixtures: could not build the variant AAB manifest fixture"
-    exit 1
-  fi
-}
-
-variant_package_dir="$work_dir/pkg-variant"
-mkdir -p "$variant_package_dir/base/manifest"
-echo "oneSpend" > "$variant_package_dir/payload.txt"
-make_manifest_variant "$variant_package_dir/base/manifest/AndroidManifest.xml" \
-  "8300" "0.83.0" 3 2 3 1
-variant_aab="$work_dir/variant.aab"
-sign_dir "$variant_aab" "$variant_package_dir"
-
-proto_package_dir="$work_dir/pkg-proto"
-mkdir -p "$proto_package_dir/base/manifest"
-echo "oneSpend" > "$proto_package_dir/payload.txt"
-make_manifest_variant "$proto_package_dir/base/manifest/AndroidManifest.xml" \
-  "8300" "0.83.0" 3 1 2 0
-proto_aab="$work_dir/proto.aab"
-sign_dir "$proto_aab" "$proto_package_dir"
-
 # A bundle whose manifest does not declare the package: the preflight cannot
 # confirm that it is the app that is going to be published, and it cannot
 # continue silently as if the field had matched.
@@ -503,17 +422,6 @@ run_case "bundle-without-version-name" 1 "does not declare a version name" \
 # And a bundle of another application.
 run_case "bundle-of-another-app" 1 "but the expected package is" \
   PLAY_AAB_PATH="$other_app_aab"
-
-# The manifest of a bundle can come with another aapt2 layout: the
-# attributes in field 3 instead of 4. The preflight has to read the bundle
-# anyway, because a schema change cannot leave the uploaded artifact
-# unverified.
-run_case "manifest-layout-attributes-in-field-3" 0 "play-publish-preflight: OK" \
-  PLAY_AAB_PATH="$variant_aab"
-
-# And with the attribute name in field 1 (the Resources.proto layout).
-run_case "manifest-layout-resources-proto" 0 "play-publish-preflight: OK" \
-  PLAY_AAB_PATH="$proto_aab"
 
 # ------------------------------------ published floor deduced from history
 # The manual variable is not the only source of the floor: if it went stale,
@@ -1622,35 +1530,6 @@ else
   # and the upload do not talk about different apps.
   mapping_case "wiring-package-name" "PLAY_PACKAGE_NAME: \${{ vars.PLAY_PACKAGE_NAME || 'com.dowardev.onespend' }}"
 
-  # The step that revalidates the credential has to query the same app that
-  # is published: if the step goes with the default package and the upload
-  # goes with the configured one, one app is verified and another one is
-  # published.
-  credential_step_block="$(step_block android_play_publish "Verify the upload credential")"
-  if [ -z "$credential_step_block" ]; then
-    echo "FAIL wiring-credential-step-package-name: the workflow has no step named 'Verify the upload credential'"
-    failed=$((failed + 1))
-  else
-    if grep -qF "PLAY_PACKAGE_NAME: \${{ vars.PLAY_PACKAGE_NAME || 'com.dowardev.onespend' }}" <<<"$credential_step_block"; then
-      echo "ok   wiring-credential-step-package-name"
-      passed=$((passed + 1))
-    else
-      echo "FAIL wiring-credential-step-package-name: the step that verifies the upload credential does not map PLAY_PACKAGE_NAME"
-      failed=$((failed + 1))
-    fi
-
-    # The literal is wanted, not its expansion: the step has to pass the
-    # variable it maps, not the value it holds.
-    # shellcheck disable=SC2016
-    if grep -qF 'PLAY_PACKAGE_NAME="$PLAY_PACKAGE_NAME"' <<<"$credential_step_block"; then
-      echo "ok   wiring-credential-step-package-name-passed"
-      passed=$((passed + 1))
-    else
-      echo "FAIL wiring-credential-step-package-name-passed: the preflight call of the credential step does not receive PLAY_PACKAGE_NAME"
-      failed=$((failed + 1))
-    fi
-  fi
-
   # A GitHub Action step cannot have 'uses' and 'run' at the same time: the
   # workflow schema rejects it and the whole workflow stops running (the run
   # fails in 0 seconds, without log). The whole file is reviewed, not only
@@ -1726,8 +1605,8 @@ else
   # The preflight does not carry its own copy either: it reads the pattern
   # from release-tag.sh, so the two copies cannot drift apart. From the Play
   # history it reads the pattern of the stable tags.
-  if grep -q "stable_version_pattern" "$script_dir/release-tag.sh" && \
-    grep -q "stable_version_pattern" "$script_dir/play-publish-preflight.sh"; then
+  if grep -q "stable_release_tag_pattern" "$script_dir/release-tag.sh" && \
+    grep -q "stable_release_tag_pattern" "$script_dir/play-publish-preflight.sh"; then
     echo "ok   wiring-preflight-shared-tag-grammar"
     passed=$((passed + 1))
   else

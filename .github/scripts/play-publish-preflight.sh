@@ -547,7 +547,7 @@ fi
 # F-Droid and are never published to Play. If a prerelease counted towards
 # the floor, a valid versionCode would be blocked by a release Google Play
 # never saw.
-published_floor=$(python3 - "$PLAY_REPO_ROOT" "$package_version" "$PLAY_PACKAGE_JSON_REL" "$script_dir/release-tag.sh" <<'PY'
+if ! published_floor=$(python3 - "$PLAY_REPO_ROOT" "$package_version" "$PLAY_PACKAGE_JSON_REL" "$script_dir/release-tag.sh" <<'PY'
 import json
 import re
 import subprocess
@@ -577,7 +577,7 @@ def stable_pattern(path):
     try:
         with open(path, encoding="utf-8") as handle:
             for line in handle:
-                if line.startswith("stable_version_pattern="):
+                if line.startswith("stable_release_tag_pattern="):
                     pattern = line.split("=", 1)[1].strip().strip("'\"")
                     return re.compile(pattern)
     except OSError:
@@ -612,9 +612,13 @@ for tag in tags.stdout.split():
     match = stable_re.match(tag)
     if not match:
         continue
-    # The stable pattern captures the three numbers of the version.
+    # The shared pattern decides which tags count towards the floor; the
+    # numbers of the version are read from the tag that it accepted.
+    numbers = re.findall(r"[0-9]+", match.group(0))
+    if len(numbers) != 3:
+        continue
     try:
-        version = tuple(int(part) for part in match.groups()[:3])
+        version = tuple(int(part) for part in numbers)
     except ValueError:
         continue
     # Only the earlier releases: the current one is not published yet.
@@ -638,7 +642,9 @@ for tag in tags.stdout.split():
 if best is not None:
     print(best)
 PY
-) || fail "the published versionCode floor could not be computed from the release history"
+); then
+  fail "the release tag grammar could not be read from $script_dir/release-tag.sh"
+fi
 published_floor="${published_floor//[^0-9]/}"
 
 effective_floor="$PLAY_MIN_VERSION_CODE"
@@ -804,15 +810,6 @@ def attributes_of(element):
     The manifest of a real AAB is a binary aapt2 protobuf. In the real
     bundle the attributes of the element arrive in field 4 and each
     attribute carries the name in field 2 and the value in field 3.
-
-    The other two known shapes are accepted, because a change in the aapt2
-    schema cannot leave the preflight unable to read a bundle that is
-    indeed valid:
-      * the attributes in field 3, with the name in 2 and the value in 3;
-      * the attributes in field 3, with the name in 1 and the value in 2 (the
-        Resources.proto schema).
-    The shape of the real bundle is read first: if the name is read wrong,
-    the preflight fails instead of approving the wrong bundle.
     """
     found = []
     try:
@@ -820,30 +817,22 @@ def attributes_of(element):
     except Exception:
         return found
     for number, kind, value in parsed:
-        if number not in (3, 4) or kind != "bytes":
-            continue
-        try:
-            inner = fields(value)
-        except Exception:
+        if number != 4 or kind != "bytes":
             continue
         name = None
         text = None
-        fallback_name = None
-        fallback_text = None
-        for inner_number, inner_kind, inner_value in inner:
-            if inner_kind != "bytes":
-                continue
-            if inner_number == 1:
-                fallback_name = as_text(inner_value)
-            elif inner_number == 2:
-                name = as_text(inner_value)
-                fallback_text = as_text(inner_value)
-            elif inner_number == 3:
-                text = as_text(inner_value)
-        if name is not None and text is not None:
+        try:
+            for inner_number, inner_kind, inner_value in fields(value):
+                if inner_kind != "bytes":
+                    continue
+                if inner_number == 2:
+                    name = as_text(inner_value)
+                elif inner_number == 3:
+                    text = as_text(inner_value)
+        except Exception:
+            continue
+        if name:
             found.append((name, text))
-        elif fallback_name is not None and fallback_text is not None:
-            found.append((fallback_name, fallback_text))
     return found
 
 

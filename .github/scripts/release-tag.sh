@@ -18,24 +18,17 @@
 
 set -uo pipefail
 
-# The patterns carry captured parts of the version: the preflight deduces
-# the published floor from the release history and needs the numbers, not
-# only a yes/no. The capture groups do not change the result of grep.
-#
-# release_version_pattern is the only definition of what a release is: the
-# preflight reads it from this file instead of copying the pattern, so that
-# the two copies never drift apart.
-release_version_pattern='^v([0-9]+)\.([0-9]+)\.([0-9]+)(-(alpha|beta|rc|dryrun)\.[0-9]+)?$'
-stable_version_pattern='^v([0-9]+)\.([0-9]+)\.([0-9]+)$'
+release_tag_pattern='^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc|dryrun)\.[0-9]+)?$'
+stable_release_tag_pattern='^v[0-9]+\.[0-9]+\.[0-9]+$'
 
 tag="${2:-}"
 
 case "${1:-}" in
   release)
-    printf '%s' "$tag" | grep -Eq "$release_version_pattern"
+    printf '%s' "$tag" | grep -Eq "$release_tag_pattern"
     ;;
   stable)
-    printf '%s' "$tag" | grep -Eq "$stable_version_pattern"
+    printf '%s' "$tag" | grep -Eq "$stable_release_tag_pattern"
     ;;
   *)
     echo "usage: release-tag.sh release|stable <tag>" >&2
