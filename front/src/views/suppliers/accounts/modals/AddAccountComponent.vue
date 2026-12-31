@@ -279,6 +279,7 @@ import { required, minValue, maxLength, helpers } from '@vuelidate/validators';
 import useVuelidate from '@vuelidate/core';
 import { formatCurrency } from '@/utils/currency';
 import { formatLocalDate } from '@/utils/date';
+import { compareTransactionIds } from '@/utils/accountTransactions';
 // End Imports
 
 // 2. Controllers / Composables
@@ -416,7 +417,10 @@ const dayBlocks = computed<DayBlock[]>(() => {
     const dateA = new Date(a.date).getTime();
     const dateB = new Date(b.date).getTime();
     if (dateA !== dateB) return dateA - dateB;
-    return (Number(a.id) || 0) - (Number(b.id) || 0);
+    // The id of a movement is the UUID of its `sync_id` in production, so the
+    // tie is broken with the string comparison of the ids and not with a
+    // numeric one, which decided nothing.
+    return compareTransactionIds({ a: a.id, b: b.id });
   });
 
   // Compute running balance from initial balance + all transactions in chronological order
@@ -478,8 +482,13 @@ const dayBlocks = computed<DayBlock[]>(() => {
       console.warn('failed to parse date', dateKey, e);
     }
 
-    // Items within day: newest first (by createdAt)
-    const sortedDesc = [...items].sort((a, b) => b.createdAt - a.createdAt);
+    // Items within day: newest first (by createdAt, then by id)
+    const sortedDesc = [...items].sort((a, b) => {
+      const byCreation = b.createdAt - a.createdAt;
+      if (byCreation !== 0) return byCreation;
+
+      return -compareTransactionIds({ a: a.id, b: b.id });
+    });
 
     blocks.push({ dateKey, label, dayTotal, items: sortedDesc });
   }

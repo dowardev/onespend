@@ -371,6 +371,41 @@ describe('AddAccountComponent · account configuration modal', () => {
       ]);
     });
 
+    it('breaks the tie between two movements of the same day with their UUID ids', () => {
+      // In production the id of a movement is the UUID of its `sync_id`, so a
+      // tie-break that compares the ids numerically decides nothing and the
+      // order falls back to the order the rows came in.
+      const tied: TransactionRow[] = [
+        {
+          id: '6f1c2a54-0000-4000-8000-000000000001',
+          date: '2026-01-10',
+          type: 'ingreso',
+          amount: 100,
+          createdAt: 5,
+          name: 'Primero',
+        },
+        {
+          id: '6f1c2a54-0000-4000-8000-000000000002',
+          date: '2026-01-10',
+          type: 'ingreso',
+          amount: 50,
+          createdAt: 5,
+          name: 'Segundo',
+        },
+      ];
+
+      const wrapper = mountModal({ account: ACCOUNT, transactions: tied });
+
+      const names = wrapper.findAll('.agenda-item').map((item) => item.text());
+      expect(names[0]).toContain('Segundo');
+      expect(names[1]).toContain('Primero');
+
+      const balances = wrapper
+        .findAll('.agenda-item')
+        .map((row) => row.find('.movement-end p').text().trim());
+      expect(balances).toEqual([formatCurrency({ value: 650 }), formatCurrency({ value: 600 })]);
+    });
+
     it('shows the empty state when the account has no movements', () => {
       const wrapper = mountModal({ account: ACCOUNT });
 

@@ -16,6 +16,7 @@ import type { BudgetEntryGroupRow } from '@/db/types';
 import {
   accountBalanceFromTransactions,
   accountTransactions,
+  compareTransactionIds,
   type AccountTransactionEntry,
 } from '../accountTransactions';
 
@@ -155,12 +156,12 @@ describe('accountTransactions · order', () => {
     expect(accountTransactions({ entries, accountId: 'acc-1' }).map((tx) => tx.id)).toEqual([2, 1]);
   });
 
-  it('keeps the input order when the ids are the UUIDs of the production rows', () => {
+  it('breaks a tie on the same date and creation with the greatest UUID id first', () => {
     // In production the id of a movement is the UUID of its `sync_id`
-    // (`mapEntryRow` in `stores/budgetEntriesStore.ts`), and the tie-break of
-    // the util is numeric (`Number(b.id) || 0`): it cannot order two UUIDs,
-    // so the sort is stable and the input order wins. This test pins that
-    // effective behaviour instead of a numeric order that never happens.
+    // (`mapEntryRow` in `stores/budgetEntriesStore.ts`), so the tie-break
+    // cannot compare the ids numerically: `Number(uuid)` is NaN, both sides
+    // of the comparison were 0 and the order was left to the stability of
+    // the sort (the order the database returned the rows).
     const entries = [
       {
         id: '6f1c2a54-0000-4000-8000-000000000001',
@@ -177,9 +178,38 @@ describe('accountTransactions · order', () => {
     ];
 
     expect(accountTransactions({ entries, accountId: 'acc-1' }).map((tx) => tx.id)).toEqual([
-      '6f1c2a54-0000-4000-8000-000000000001',
       '6f1c2a54-0000-4000-8000-000000000002',
+      '6f1c2a54-0000-4000-8000-000000000001',
     ]);
+  });
+
+  it('keeps the numeric order of the legacy numeric ids', () => {
+    const entries = [
+      { id: 2, date: '2026-01-10', createdAt: 10, accountId: 'acc-1' },
+      { id: 10, date: '2026-01-10', createdAt: 10, accountId: 'acc-1' },
+    ];
+
+    expect(accountTransactions({ entries, accountId: 'acc-1' }).map((tx) => tx.id)).toEqual([10, 2]);
+  });
+});
+
+describe('compareTransactionIds', () => {
+  it('orders the UUIDs of the production rows as strings', () => {
+    const smaller = '6f1c2a54-0000-4000-8000-000000000001';
+    const greater = '6f1c2a54-0000-4000-8000-000000000002';
+
+    expect(compareTransactionIds({ a: smaller, b: greater })).toBeLessThan(0);
+    expect(compareTransactionIds({ a: greater, b: smaller })).toBeGreaterThan(0);
+    expect(compareTransactionIds({ a: smaller, b: smaller })).toBe(0);
+  });
+
+  it('orders the legacy numeric ids as numbers', () => {
+    expect(compareTransactionIds({ a: 2, b: 10 })).toBeLessThan(0);
+    expect(compareTransactionIds({ a: 10, b: 2 })).toBeGreaterThan(0);
+  });
+
+  it('compares a numeric id and its string form as the same id', () => {
+    expect(compareTransactionIds({ a: 10, b: '10' })).toBe(0);
   });
 });
 
