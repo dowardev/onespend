@@ -1080,7 +1080,9 @@ gets a base without `http://`/`https://` and produces a path-only URL.
 | `ONESPEND_VITE_SSO_FRONTEND_URL` | `VITE_SSO_FRONTEND_URL`   |
 <!-- markdownlint-enable MD013 -->
 
-Example:
+Example (the client secret is a placeholder: take its value from the SSO client
+of `onespend-app` and never commit a real one — a secret that reaches the git
+history has to be rotated in the SSO):
 
 ```bash
 ONESPEND_DB_HOST=127.0.0.1 \
@@ -1092,7 +1094,7 @@ ONESPEND_APP_URL=http://localhost:8002 \
 ONESPEND_FRONTEND_URL=http://localhost:8102 \
 ONESPEND_SSO_URL=http://localhost:8001/api \
 ONESPEND_SSO_CLIENT_ID=onespend-app \
-ONESPEND_SSO_CLIENT_SECRET=KzpL2Hg0UGd3bj8XSW9dBvetspMpjT8tqz34qsfS \
+ONESPEND_SSO_CLIENT_SECRET=[your_client_secret] \
 ONESPEND_VITE_SSO_FRONTEND_URL=http://localhost:8101 \
 ./setup.sh --dev --non-interactive --skip-front-build
 ```
