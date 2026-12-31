@@ -19,6 +19,25 @@ export interface AccountTransactionEntry {
 }
 
 /**
+ * Compare two ids of movements.
+ *
+ * In production the id of a movement is the UUID of its `sync_id`
+ * (`mapEntryRow` in `stores/budgetEntriesStore.ts`), so the ids cannot be
+ * compared numerically: `Number(uuid)` is `NaN`, a numeric comparison of two
+ * movements is `0` on both sides and the tie is never broken. The comparison
+ * is done over the string form of the id, with the numeric collation so the
+ * legacy numeric ids keep their numeric order.
+ */
+export function compareTransactionIds(params: {
+  a: string | number;
+  b: string | number;
+}): number {
+  const { a, b } = params;
+
+  return String(a).localeCompare(String(b), undefined, { numeric: true });
+}
+
+/**
  * The movements of an account, with the same attribution the balance uses
  * (`buildAccountTotals` in `utils/accountBalance.ts`): an entry belongs to the
  * account it points to **and** to every account of its groups.
@@ -60,7 +79,7 @@ export function accountTransactions(params: {
       const createdB = b.createdAt || 0;
       if (createdB !== createdA) return createdB - createdA;
 
-      return (Number(b.id) || 0) - (Number(a.id) || 0);
+      return -compareTransactionIds({ a: a.id, b: b.id });
     });
 }
 
@@ -78,7 +97,7 @@ export function accountBalanceFromTransactions(params: {
 
   const chronological = [...params.transactions].sort((a, b) => {
     if (a.createdAt !== b.createdAt) return a.createdAt - b.createdAt;
-    return (Number(a.id) || 0) - (Number(b.id) || 0);
+    return compareTransactionIds({ a: a.id, b: b.id });
   });
 
   let balance = initialSafe;
