@@ -79,6 +79,65 @@ function lockPackages(): { names: Set<string>; releases: Set<string> } {
   return { names, releases }
 }
 
+// The `snapshots:` section of the lockfile is what the install actually
+// resolves: each parent appears there with the exact version of every
+// dependency it gets. The `packages:` section only says which releases exist,
+// so a pin whose version is somewhere in the tree can pass a check that reads
+// it, even when the parent does not resolve that version.
+function snapshotDependencies(): Map<string, Map<string, string>> {
+  const start = lock.indexOf('\nsnapshots:\n')
+  if (start < 0) {
+    throw new Error('no snapshots section was parsed out of pnpm-lock.yaml')
+  }
+  const result = new Map<string, Map<string, string>>()
+  let key: string | null = null
+  let dependencies: Map<string, string> | null = null
+  let inside = false
+  for (const line of lock.slice(start + '\nsnapshots:\n'.length).split('\n')) {
+    if (/^\S/.test(line)) break
+    const parent = line.match(/^ {2}'?([^'\s:]+)'?:\s*$/)
+    if (parent) {
+      key = parent[1]
+      dependencies = new Map<string, string>()
+      result.set(key, dependencies)
+      inside = false
+      continue
+    }
+    if (/^ {4}dependencies:\s*$/.test(line)) {
+      inside = true
+      continue
+    }
+    if (/^ {4}\S/.test(line)) {
+      inside = false
+      continue
+    }
+    const dependency = inside && line.match(/^ {6}'?([^'\s:]+)'?:\s*(\S+)\s*$/)
+    if (dependency && key && dependencies) dependencies.set(dependency[1], dependency[2])
+  }
+  if (result.size === 0) {
+    throw new Error('no snapshot was parsed out of pnpm-lock.yaml')
+  }
+  return result
+}
+
+// The name of a package inside a snapshot key. The version of a snapshot may
+// carry a peer suffix (`name@1.0.0_peer@2.0.0`), so the name is what comes
+// before the first `@` that is not the scope of the package.
+function snapshotName(key: string): string {
+  const match = key.match(/^(@?[^@]+)@/)
+  return match ? match[1] : key
+}
+
+function compareVersions(left: string, right: string): number {
+  const a = left.split('.').map((part) => Number.parseInt(part, 10) || 0)
+  const b = right.split('.').map((part) => Number.parseInt(part, 10) || 0)
+  for (let index = 0; index < Math.max(a.length, b.length); index++) {
+    const difference = (a[index] ?? 0) - (b[index] ?? 0)
+    if (difference !== 0) return difference
+  }
+  return 0
+}
+
 describe('pnpm overrides', () => {
   it('reads the lockfile the checks below depend on', () => {
     const packages = lockPackages()
@@ -123,14 +182,49 @@ describe('pnpm overrides', () => {
     expect(overrides()['node-gyp>tar']).toBe('8.2.2')
     expect(overrides()['editorconfig>minimatch']).toBe('11.0.25')
     expect(overrides()['@capacitor/cli>tar']).toBe('8.2.2')
-    expect(overrides()['glob@14.0.7>minimatch']).toBe('11.0.25')
+    expect(overrides()['glob@15.0.14>minimatch']).toBe('11.0.26')
     expect(overrides()['lingo.dev>minimatch']).toBe('11.0.25')
-    expect(overrides()['js-beautify>glob']).toBe('14.0.7')
-    expect(overrides()['workbox-build>glob']).toBe('14.0.7')
+    expect(overrides()['js-beautify>glob']).toBe('15.0.14')
+    expect(overrides()['workbox-build>glob']).toBe('15.0.14')
+    expect(overrides()['lingo.dev>glob']).toBe('15.0.14')
     expect(overrides()['@lingo.dev/_sdk>jsdom']).toBe('31.3.0')
     expect(overrides()['lingo.dev>domutils']).toBe('4.1.2')
     expect(overrides()['lingo.dev>htmlparser2']).toBe('12.0.0')
     expect(overrides()['lingo.dev>jsdom']).toBe('31.3.0')
     expect(overrides()['oxfmt>tinypool']).toBe('2.1.2')
+  })
+
+  it('every parent of a glob pin resolves exactly the version that is pinned', () => {
+    const dependencies = snapshotDependencies()
+    const pins = ['js-beautify>glob', 'workbox-build>glob', 'lingo.dev>glob', 'glob@15.0.14>minimatch']
+    const wrong: string[] = []
+    for (const selector of pins) {
+      const parent = parentOf(selector)
+      const child = selector.split('>').pop() ?? selector
+      const pinned = overrides()[selector]
+      for (const [key, resolved] of dependencies) {
+        if (snapshotName(key) !== parent.name) continue
+        // A selector that names the version of the parent speaks about that
+        // release only; the other releases of the same package keep theirs.
+        if (parent.version && key !== `${parent.name}@${parent.version}`) continue
+        if (resolved.get(child) !== pinned) {
+          wrong.push(`${selector} -> ${key} resolves ${resolved.get(child)}`)
+        }
+      }
+    }
+    expect(wrong).toEqual([])
+  })
+
+  it('no vulnerable glob release is left in the lockfile', () => {
+    const releases = [...lockPackages().releases]
+      .filter((release) => snapshotName(release) === 'glob')
+      .map((release) => release.slice('glob@'.length))
+    // The glob 7 of rimraf 2 is called as a function and no advisory reaches
+    // it; every other release of glob has to be outside the range of the four
+    // advisories, which ends at 15.0.13.
+    const vulnerable = releases.filter(
+      (release) => !release.startsWith('7.') && compareVersions(release, '15.0.14') < 0
+    )
+    expect(vulnerable).toEqual([])
   })
 })
