@@ -13,6 +13,7 @@ minimumReleaseAgeExclude:
   - '@dowardev/sso-client@0.2.1'
   - '@dowardev/sso-client@0.2.2'
   - '@dowardev/sso-client@0.2.3'
+  - '@dowardev/sso-client@0.4.1'
 # Scoped overrides for transitive advisories that the direct upgrades cannot
 # reach: each selector pins one dependency under one parent, so no package is
 # forced across the tree.

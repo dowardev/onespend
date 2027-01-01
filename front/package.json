@@ -42,7 +42,7 @@
     "@capacitor/haptics": "8.0.3",
     "@capacitor/keyboard": "8.0.7",
     "@capacitor/status-bar": "8.0.5",
-    "@dowardev/sso-client": "^0.2.3",
+    "@dowardev/sso-client": "^0.4.1",
     "@ionic/core": "8.8.14",
     "@ionic/vue": "8.7.7",
     "@ionic/vue-router": "8.7.7",

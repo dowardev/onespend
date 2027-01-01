@@ -48,8 +48,8 @@ importers:
         specifier: 8.0.5
         version: 8.0.5(@capacitor/core@8.7.2)
       '@dowardev/sso-client':
-        specifier: ^0.2.3
-        version: 0.2.3(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)
+        specifier: ^0.4.1
+        version: 0.4.1(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)
       '@ionic/core':
         specifier: 8.8.14
         version: 8.8.14
@@ -867,8 +867,8 @@ packages:
   '@datocms/rest-client-utils@5.8.0':
     resolution: {integrity: sha512-/aqAsC/xp1Eg7CUQatARqUbKm7b1YOyMgm57iTZREKectOinsC9H54Q2x2sfB3iNq9N5VpUwEADDNzblmXSDpA==}
 
-  '@dowardev/sso-client@0.2.3':
-    resolution: {integrity: sha512-lp/JcfK0ln+QMaB2UtW57pKiZydIgPcveHpHZc1xdhZpZbyIV8CWCGHJ73RiHvCbfQ1iObBym92w61zQhxomNA==}
+  '@dowardev/sso-client@0.4.1':
+    resolution: {integrity: sha512-nnllElPooaomQ3xoTjj/yPOBYfrC2JUe61O5RRnecR2yh9/IxFshhy19jsZoOXUnN0cDimDJKojTrdqEwR8/4Q==}
 
   '@electron-internal/extract-zip@1.0.11':
     resolution: {integrity: sha512-CJnEAEpghOV29cBCQCLUptZOwW4ttzFuSvGsRHwSbbSb03C/mo5crmt8Q3dpS1AC2L/KtYS3I1R+DSAHaUzZjA==}
@@ -6761,7 +6761,7 @@ snapshots:
     dependencies:
       async-scheduler: 1.4.4
 
-  '@dowardev/sso-client@0.2.3(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)':
+  '@dowardev/sso-client@0.4.1(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)':
     dependencies:
       '@scure/bip39': 2.5.0
       axios: 1.23.0(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)
