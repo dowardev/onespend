@@ -30,6 +30,15 @@ minimumReleaseAgeExclude:
 # inside the same major, so those pins moved from 11.0.10 to 11.0.25 and from
 # 8.2.1 to 8.2.2, and the parents that resolve the same versions were pinned
 # as well.
+#
+# The advisories of 2026-12-30 and 2026-12-31 (glob 14.0.7) are fixed in the
+# glob 15 line, so the three parents that resolved glob 14.0.7 are pinned to
+# 15.0.14, the oldest release of that line that clears the four of them. That
+# pin crosses a major and was checked against how each parent calls glob:
+# js-beautify calls globSync and hasMagic, workbox-build calls globSync, and
+# lingo.dev calls the glob.sync alias, all of which glob 15 still exports, and
+# glob 15 still ships the CommonJS entry point that the CommonJS build of
+# those packages requires.
 overrides:
   # electron-builder 26 still pins minimatch 10, semver 7.7 and tar 7.
   'app-builder-lib>minimatch': 11.0.25
@@ -43,15 +52,17 @@ overrides:
   'editorconfig>minimatch': 11.0.25
   # The Capacitor CLI extracts the Android bundle with tar.
   '@capacitor/cli>tar': 8.2.2
-  # glob 14 resolves minimatch 11. The selector carries the version of the
+  # glob 15 resolves minimatch 11. The selector carries the version of the
   # parent so the glob 7 of rimraf 2 keeps its own minimatch 3.
-  'glob@14.0.7>minimatch': 11.0.25
+  'glob@15.0.14>minimatch': 11.0.26
   # lingo.dev resolves minimatch 11 through its own range.
   'lingo.dev>minimatch': 11.0.25
-  # Parents that still resolve glob 10/11. rimraf 2 keeps its own glob 7,
+  # Parents that resolved glob 14. rimraf 2 keeps its own glob 7,
   # which no advisory affects and which rimraf 2 calls as a function.
-  'js-beautify>glob': 14.0.7
-  'workbox-build>glob': 14.0.7
+  'js-beautify>glob': 15.0.14
+  'workbox-build>glob': 15.0.14
+  # lingo.dev resolves glob next to js-beautify and workbox-build.
+  'lingo.dev>glob': 15.0.14
   # lingo.dev pins jsdom 25 (parse5 7), domutils 3 and htmlparser2 10.
   '@lingo.dev/_sdk>jsdom': 31.3.0
   'lingo.dev>domutils': 4.1.2
