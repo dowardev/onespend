@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "af39da6a17750e62e538a22f342a6c71",
+    "content-hash": "c4ba74c37c802ef2ea9d0f87fa086dac",
     "packages": [
         {
             "name": "brick/math",
@@ -387,11 +387,17 @@
         },
         {
             "name": "dowardev/sso-server",
-            "version": "0.2.1",
+            "version": "0.3.0",
+            "source": {
+                "type": "git",
+                "url": "https://github.com/dowardev/sso-server.git",
+                "reference": "f41fd4e55ed1031de33d7687bc39702ee5efc0c9"
+            },
             "dist": {
-                "type": "path",
-                "url": "../../sso/packages/sso-server",
-                "reference": "aec0614817309ac614757fa7aecdc7e4ec27a0aa"
+                "type": "zip",
+                "url": "https://api.github.com/repos/dowardev/sso-server/zipball/f41fd4e55ed1031de33d7687bc39702ee5efc0c9",
+                "reference": "f41fd4e55ed1031de33d7687bc39702ee5efc0c9",
+                "shasum": ""
             },
             "require": {
                 "laravel/framework": "^11.0 || ^12.0 || ^13.0",
@@ -407,12 +413,12 @@
             "type": "library",
             "extra": {
                 "laravel": {
-                    "providers": [
-                        "Dowardev\\SsoServer\\SsoServerServiceProvider"
-                    ],
                     "aliases": {
                         "SsoAuth": "Dowardev\\SsoServer\\Facades\\SsoAuth"
-                    }
+                    },
+                    "providers": [
+                        "Dowardev\\SsoServer\\SsoServerServiceProvider"
+                    ]
                 }
             },
             "autoload": {
@@ -420,24 +426,16 @@
                     "Dowardev\\SsoServer\\": "src/"
                 }
             },
-            "autoload-dev": {
-                "psr-4": {
-                    "Dowardev\\SsoServer\\Tests\\": "tests/"
-                }
-            },
-            "scripts": {
-                "test": [
-                    "phpunit"
-                ]
-            },
+            "notification-url": "https://packagist.org/downloads/",
             "license": [
                 "AGPL-3.0-only"
             ],
             "description": "Server-side SSO authentication library for Laravel with DPoP verification",
-            "transport-options": {
-                "symlink": false,
-                "relative": true
-            }
+            "support": {
+                "source": "https://github.com/dowardev/sso-server/tree/v0.3.0"
+            },
+            "time": "2026-12-29T11:10:46+00:00",
+            "published-time": "2026-12-29T13:57:39+00:00"
         },
         {
             "name": "dragonmantank/cron-expression",
