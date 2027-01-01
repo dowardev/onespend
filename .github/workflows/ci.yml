@@ -147,23 +147,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # The backend resolves dowardev/sso-server from a composer path
-      # repository that points at the sibling checkout
-      # (../../sso/packages/sso-server).
-      # In GitLab it was cloned with CI_JOB_TOKEN; in GitHub GITHUB_TOKEN does
-      # not cross repositories, but dowardev/sso is public, so the HTTPS
-      # clone does not need any PAT.
-      # The checkout stays at <workspace>/../sso, which is the path the path
-      # repository expects (back/ -> ../../sso -> <parent>/sso).
-      # The sso repository is public, so it is cloned over HTTPS without a
-      # token: GITHUB_TOKEN does not allow cross-repo checkout, but because
-      # it is public no PAT is needed. It is equivalent to the GitLab clone
-      # with CI_JOB_TOKEN.
-      - name: Checkout sibling sso repository
-        run: |
-          rm -rf ../sso
-          git clone --depth 1 --branch main https://github.com/dowardev/sso.git ../sso
-
       - uses: shivammathur/setup-php@v2
         with:
           php-version: '8.4'
@@ -244,15 +227,6 @@ jobs:
       DB_PASSWORD: toor
     steps:
       - uses: actions/checkout@v4
-
-      # The sso repository is public, so it is cloned over HTTPS without a
-      # token: GITHUB_TOKEN does not allow cross-repo checkout, but because
-      # it is public no PAT is needed. It is equivalent to the GitLab clone
-      # with CI_JOB_TOKEN.
-      - name: Checkout sibling sso repository
-        run: |
-          rm -rf ../sso
-          git clone --depth 1 --branch main https://github.com/dowardev/sso.git ../sso
 
       - uses: shivammathur/setup-php@v2
         with:
@@ -356,15 +330,6 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v') && needs.release_gate.outputs.release == 'true'
     steps:
       - uses: actions/checkout@v4
-
-      # The sso repository is public, so it is cloned over HTTPS without a
-      # token: GITHUB_TOKEN does not allow cross-repo checkout, but because
-      # it is public no PAT is needed. It is equivalent to the GitLab clone
-      # with CI_JOB_TOKEN.
-      - name: Checkout sibling sso repository
-        run: |
-          rm -rf ../sso
-          git clone --depth 1 --branch main https://github.com/dowardev/sso.git ../sso
 
       - uses: shivammathur/setup-php@v2
         with:
@@ -913,6 +878,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # The deployment ships the sso-server package of the sso monorepo to the
+      # hosting, where the SSO app resolves it from its own composer path
+      # repository (../packages/sso-server). OneSpend does not need that
+      # checkout anymore: it installs dowardev/sso-server from Packagist.
       # The sso repository is public, so it is cloned over HTTPS without a
       # token: GITHUB_TOKEN does not allow cross-repo checkout, but because
       # it is public no PAT is needed. It is equivalent to the GitLab clone
@@ -1632,6 +1601,17 @@ jobs:
         with:
           fetch-depth: 0
           fetch-tags: true
+
+      # The rollback ships the sso-server package of the sso monorepo to the
+      # hosting, where the SSO app resolves it from its own composer path
+      # repository (../packages/sso-server).
+      # The sso repository is public, so it is cloned over HTTPS without a
+      # token: GITHUB_TOKEN does not allow cross-repo checkout, but because
+      # it is public no PAT is needed.
+      - name: Checkout sibling sso repository
+        run: |
+          rm -rf ../sso
+          git clone --depth 1 --branch main https://github.com/dowardev/sso.git ../sso
 
       # GitLab did the setup by hand: id_rsa + known_hosts + ~/.ssh/config
       # with the legacy RSA algorithms. It is replicated the same way: the

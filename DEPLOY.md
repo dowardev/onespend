@@ -18,7 +18,7 @@ This guide covers deploying OneSpend on shared Apache hosting with SSH support.
 - [mise](https://mise.jdx.dev/) (recommended): the toolchain is pinned per
   project with `mise install` — PHP 8.4 (`back/mise.toml`), Node 26 and
   Java 21 (`front/mise.toml`)
-- PHP 8.3+ (8.4 is the pinned version) — `dowardev/sso-server` 0.2 requires PHP 8.3 or newer
+- PHP 8.3+ (8.4 is the pinned version) — `dowardev/sso-server` 0.3 requires PHP 8.3 or newer
 - Composer
 - Node.js 20+
 - pnpm

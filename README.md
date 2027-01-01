@@ -36,7 +36,7 @@ Multi-platform personal expense management app.
 - **Database:** MariaDB
 - **Auth:** External SSO via `dowardev/sso-server`
   (`sso.auth`, `sso.user` middleware)
-- **SSO packages:** local `composer install` requires the sibling `sso` checkout at `../sso` (composer path repository; CI checks it out automatically)
+- **SSO packages:** `composer install` resolves `dowardev/sso-server` from Packagist; no sibling `sso` checkout is needed
 - **Queues:** Database driver (sync in production)
 - **Sync:** one processor per entity under `back/app/Services/Sync/Processors` (accounts, budget entries, attachments, providers, recurring records)
 - **Schedule:** Daily cleanup 3 AM, monitor every 10 min (`back/routes/console.php`)
