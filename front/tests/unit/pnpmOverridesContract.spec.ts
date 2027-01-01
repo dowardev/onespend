@@ -196,32 +196,48 @@ describe('pnpm overrides', () => {
 
   it('every parent of a glob pin resolves exactly the version that is pinned', () => {
     const dependencies = snapshotDependencies()
-    const pins = ['js-beautify>glob', 'workbox-build>glob', 'lingo.dev>glob', 'glob@15.0.14>minimatch']
+    // The pins come from the overrides and not from a fixed list, so a glob
+    // pin added later is checked as well.
+    const pins = Object.keys(overrides()).filter((selector) => {
+      const child = selector.split('>').pop() ?? selector
+      return child === 'glob' || parentOf(selector).name === 'glob'
+    })
+    expect(pins.length).toBeGreaterThan(0)
     const wrong: string[] = []
+    const unresolved: string[] = []
     for (const selector of pins) {
       const parent = parentOf(selector)
       const child = selector.split('>').pop() ?? selector
       const pinned = overrides()[selector]
+      let seen = false
       for (const [key, resolved] of dependencies) {
         if (snapshotName(key) !== parent.name) continue
         // A selector that names the version of the parent speaks about that
         // release only; the other releases of the same package keep theirs.
-        if (parent.version && key !== `${parent.name}@${parent.version}`) continue
+        if (parent.version) {
+          const exact = `${parent.name}@${parent.version}`
+          if (key !== exact && !key.startsWith(`${exact}(`)) continue
+        }
+        seen = true
         if (resolved.get(child) !== pinned) {
           wrong.push(`${selector} -> ${key} resolves ${resolved.get(child)}`)
         }
       }
+      // A parent that the lockfile does not resolve would leave the loop
+      // above empty, and the check would pass without checking anything.
+      if (!seen) unresolved.push(selector)
     }
     expect(wrong).toEqual([])
+    expect(unresolved).toEqual([])
   })
 
   it('no vulnerable glob release is left in the lockfile', () => {
     const releases = [...lockPackages().releases]
       .filter((release) => snapshotName(release) === 'glob')
       .map((release) => release.slice('glob@'.length))
-    // The glob 7 of rimraf 2 is called as a function and no advisory reaches
-    // it; every other release of glob has to be outside the range of the four
-    // advisories, which ends at 15.0.13.
+    // The glob 7 of rimraf 2 and of the asar packaging is called as a
+    // function and no advisory reaches it; every other release of glob has to
+    // be outside the range of the four advisories, which ends at 15.0.13.
     const vulnerable = releases.filter(
       (release) => !release.startsWith('7.') && compareVersions(release, '15.0.14') < 0
     )
